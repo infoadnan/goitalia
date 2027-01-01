@@ -18,16 +18,19 @@ const cors = (req, env) => {
   return { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Expose-Headers': 'X-Feed-Timestamp, X-Fetched-At, X-Stale, X-Entities', 'Access-Control-Max-Age': '86400' }
 }
 const json = (o, status, h) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...h } })
-const id = (v) => (typeof v === 'string' && /^[\w.\-: ]{1,64}$/.test(v) ? v : null) // ids are short tokens; reject anything else
+const id = (v) => (typeof v === 'string' && /^[\w.#: -]{1,96}$/.test(v) ? v : null) // ids are short tokens; reject anything else
 
 async function upstream(kind, env, ctx) {
   const url = env[kind === 'vehicles' ? 'VEHICLES_URL' : 'TRIPS_URL'] || DEFAULTS[kind === 'vehicles' ? 'VEHICLES_URL' : 'TRIPS_URL']
   const ttl = +env.CACHE_SECONDS || DEFAULTS.CACHE_SECONDS
   try {
-    const res = await fetch(url, { headers: env.RM_API_KEY ? { Authorization: `Bearer ${env.RM_API_KEY}` } : {}, cf: { cacheTtl: ttl, cacheEverything: true } })
+    const headers = { 'User-Agent': 'GoItalia/2 (+https://github.com/infoadnan/goitalia)', Accept: 'application/x-protobuf, application/octet-stream' }
+    if (env.RM_API_KEY) headers.Authorization = `Bearer ${env.RM_API_KEY}`
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(6000), cf: { cacheTtl: ttl, cacheEverything: true } })
     if (!res.ok) throw new Error('upstream HTTP ' + res.status)
+    if (/text\/html/i.test(res.headers.get('content-type'))) throw new Error('upstream returned HTML')
     const buf = new Uint8Array(await res.arrayBuffer())
-    if (!buf.length) throw new Error('empty feed')
+    if (buf[0] !== 10 || !headerTimestamp(buf)) throw new Error('invalid feed header')
     lastGood[url] = { buf, at: Date.now() }
     return { buf, at: lastGood[url].at, stale: 0 }
   } catch (e) {
@@ -41,6 +44,7 @@ export async function handle(req, env = {}, ctx) {
   const h = cors(req, env), u = new URL(req.url)
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h })
   if (req.method !== 'GET') return json({ error: 'method not allowed' }, 405, h)
+  if (u.pathname === '/') return Response.redirect('https://infoadnan.github.io/goitalia/', 302)
   if (u.pathname === '/health') return json({ ok: true, time: new Date().toISOString() }, 200, h)
   const m = /^\/rt\/(vehicles|trips)$/.exec(u.pathname)
   if (!m) return json({ error: 'not found' }, 404, h)

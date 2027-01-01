@@ -14,15 +14,17 @@ export function get(path, params = {}, { ttl = 0, timeout = 12000 } = {}) {
   if (inflight.has(key)) return inflight.get(key)
   const p = (async () => {
     await slot()
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeout)
     try {
-      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeout)
       const res = await fetch(key, { signal: ctl.signal })
-      clearTimeout(to)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const v = await res.json()
-      if (ttl) cache.set(key, { t: Date.now(), v })
+      if (ttl) {
+        if (cache.size >= 160) cache.delete(cache.keys().next().value)
+        cache.set(key, { t: Date.now(), v })
+      }
       return v
-    } finally { release(); inflight.delete(key) }
+    } finally { clearTimeout(to); release(); inflight.delete(key) }
   })()
   inflight.set(key, p)
   return p

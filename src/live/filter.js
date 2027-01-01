@@ -14,7 +14,7 @@ function includes(hay, s, e, nd) {
   }
   return false
 }
-const readVar = (b, i) => { let r = 0, m = 1, x; do { x = b[i++]; r += (x & 127) * m; m *= 128 } while (x & 128); return [r, i] }
+const readVar = (b, i) => { let r = 0, m = 1, x; do { if (i >= b.length || m > 2 ** 63) throw new Error('invalid varint'); x = b[i++]; r += (x & 127) * m; m *= 128 } while (x & 128); return [r, i] }
 
 const f32 = (b, o) => new DataView(b.buffer, b.byteOffset + o, 4).getFloat32(0, true)
 function scan(b, s, e, want) {          // first length-delimited child with field number `want`
@@ -61,6 +61,7 @@ export const headerTimestamp = (buf) => {
     const [tag, j] = readVar(buf, i), f = tag >>> 3, w = tag & 7
     if (w !== 2) return null
     const [len, k] = readVar(buf, j)
+    if (k + len > buf.length) return null
     if (f === 1) { let p = k; while (p < k + len) { const [t2, q] = readVar(buf, p); if ((t2 & 7) === 0) { const [v, r] = readVar(buf, q); if (t2 >>> 3 === 3) return v; p = r } else if ((t2 & 7) === 2) { const [l2, r] = readVar(buf, q); p = r + l2 } else return null } return null }
     i = k + len
   }

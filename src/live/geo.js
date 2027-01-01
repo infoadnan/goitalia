@@ -40,7 +40,7 @@ export function stopDistances(line, stops /* [[lat,lon]] */) {
   const out = []; let from = 0
   for (const p of stops) {
     const r = snap(line, p, { from: Math.max(0, from - 5), to: from + 8000 }) || snap(line, p, { from: Math.max(0, from - 5) }) || { s: from }
-    out.push(Math.round(r.s)); from = r.s
+    from = Math.max(from, r.s); out.push(Math.round(from))
   }
   return out
 }

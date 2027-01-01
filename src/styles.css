@@ -5,7 +5,7 @@ html, body, #root { height:100%; margin:0 }
 body { font-family:var(--fb); background:var(--bg); color:var(--fg); font-size:15px; overflow:hidden; overscroll-behavior:none }
 button, input { font:inherit; color:inherit } button { cursor:pointer; border:0; background:none; padding:0; text-align:left }
 .ic { width:20px; height:20px; flex:none } small, .small { font-size:12.5px } .muted { color:var(--fg-3) } .grow { flex:1 }
-.device { position:fixed; inset:0; overflow:hidden }
+.device { position:fixed; inset:0; overflow:hidden; height:100dvh }
 .map { position:absolute; inset:0 }
 .maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right { bottom:calc(var(--sheet) + var(--base)); transition:bottom .45s var(--ease) }
 .dragging .maplibregl-ctrl-bottom-left, .dragging .maplibregl-ctrl-bottom-right, .dragging .sheet, .dragging .fab { transition:none !important }
@@ -106,7 +106,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline:2px solid v
 /* onboarding */
 .overlay { position:absolute; inset:0; z-index:30; background:color-mix(in srgb,var(--bg) 86%,transparent); backdrop-filter:blur(14px); display:grid; place-items:center; padding:24px; animation:fade .4s both } @keyframes fade { from { opacity:0 } }
 .onb { max-width:380px; text-align:center; display:grid; gap:14px; justify-items:center; animation:rise .6s var(--ease) both } .onb h2 { font:800 24px/1.15 var(--fd); text-transform:none; letter-spacing:-.02em; color:var(--fg); margin:0 } .onb p { margin:0; color:var(--fg-2); line-height:1.5 } .onb .btn { width:100% }
-@media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important } }
+@media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation-delay:0ms !important; animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important } }
 
 /* emoji icons */
 .emo { font-family:'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif; font-style:normal; line-height:1; font-size:15px }
@@ -271,7 +271,7 @@ body { font-family:var(--fb); letter-spacing:-.011em; -webkit-font-smoothing:ant
 /* ---- bottom tab bar: anchored to the real bottom edge; the home-indicator inset is padding INSIDE the bar ---- */
 @media (max-width:899px) {
   :root { --navh:62px }
-  .nav { position:fixed; left:0; right:0; bottom:0; height:var(--base); padding:5px max(6px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(6px,env(safe-area-inset-left)); border:0; border-radius:22px 22px 0 0 }
+  .nav { position:absolute; left:0; right:0; bottom:0; height:var(--base); padding:5px max(6px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(6px,env(safe-area-inset-left)); border:0; border-radius:22px 22px 0 0 }
   .nav button { min-width:0; white-space:nowrap }
 }
 .nav button { color:var(--fg-3); font-weight:600; font-size:10.5px; letter-spacing:0 }
@@ -348,7 +348,7 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
    v6 — layout, overlap and data formatting
    ====================================================================== */
 /* the scroll area ends ABOVE the tab bar (--base = bar height + env(safe-area-inset-bottom)), so cards never slide under it */
-.sheet-body { margin-bottom:var(--base); padding-bottom:28px; -webkit-mask-image:linear-gradient(#000 calc(100% - 18px),transparent); mask-image:linear-gradient(#000 calc(100% - 18px),transparent) }
+.sheet-body { min-height:0; margin-bottom:var(--base); padding-bottom:28px; -webkit-mask-image:linear-gradient(#000 calc(100% - 18px),transparent); mask-image:linear-gradient(#000 calc(100% - 18px),transparent) }
 @media (min-width:900px) { .sheet-body { margin-bottom:0; -webkit-mask-image:none; mask-image:none } }
 
 /* departure rows: text column shrinks and clips, time column never shrinks, nothing can collide */
@@ -391,27 +391,28 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
 /* ======================================================================
    v7 — departure board: line | destination + status | next time, then later times
    ====================================================================== */
-.dep.svc { flex-direction:column; align-items:stretch; gap:8px }
-.sr-main { display:flex; align-items:flex-start; gap:12px; min-width:0 }
-.sr-line { display:flex; flex:none; min-width:64px }
-.sr-line .lc { min-width:64px }
+.dep.svc { background-image:none; flex-direction:column; align-items:stretch; gap:8px }
+.sr-main { display:flex; align-items:center; gap:11px; min-width:0 }
+.sr-line { display:flex; flex:none; min-width:60px; max-width:32% }
+.sr-line .lc { min-width:60px; max-width:100%; overflow-wrap:anywhere; padding:6px 8px; line-height:1.15 }
 .dep.svc .hn { font-size:16px; line-height:1.25 }
 .dep.svc .hd small.sub { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.sr-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:6px }
+.sr-status { display:flex; flex-wrap:wrap; align-items:center; gap:5px; font-size:12px }
 .st { display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:700; padding:3px 8px; border-radius:8px; background:var(--surface-2); color:var(--fg-2); white-space:nowrap }
 .st .ic { width:11px; height:11px }
 .st.next { background:var(--fg); color:var(--bg) }
 .dep.svc .tm { min-width:72px; gap:2px }
 .dep.svc .minutes { font-size:28px; color:var(--fg) }
 .clock { display:flex; flex-direction:column; align-items:flex-end; font-size:12px; font-weight:600; line-height:1.35; color:var(--fg-3); font-variant-numeric:tabular-nums; white-space:nowrap }
-.sr-next { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; padding-left:76px; font-size:13px; font-weight:600; color:var(--fg-2); font-variant-numeric:tabular-nums }
+.dep.svc:not(:last-child) { border-bottom:1px solid var(--line) }
+.sr-next { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; padding:8px 0 0; border-top:1px solid var(--line); font-size:13px; font-weight:600; color:var(--fg-2); font-variant-numeric:tabular-nums }
 .sr-next .lbl { color:var(--fg-3); font-weight:500 }
 .slot { display:inline-flex; align-items:center; gap:3px; white-space:nowrap }
 .slot .ic { width:10px; height:10px } .slot em { font-style:normal; font-size:11px }
-.dep.svc.is-next { background-color:var(--surface-2); box-shadow:inset 4px 0 0 var(--brand) }
+.dep.svc.is-next { background-color:color-mix(in srgb,var(--brand) 4%,var(--surface)); box-shadow:inset 3px 0 0 var(--brand) }
 .dep.svc.cancelled .hn { text-decoration:line-through }
 .dep.svc.cancelled { opacity:1 } .dep.svc.cancelled .hd { opacity:1; text-decoration:none }
-@media (max-width:360px) { .sr-main { gap:8px } .sr-line, .sr-line .lc { min-width:52px } .sr-next { padding-left:60px } .dep.svc .minutes { font-size:24px } }
+@media (max-width:360px) { .sr-main { gap:8px } .sr-line, .sr-line .lc { min-width:52px } .sr-next { column-gap:9px } .dep.svc .minutes { font-size:24px } }
 
 /* time colours: green = happening now, amber/red = delayed by severity, everything else stays neutral */
 .tx.now, .dep.svc .minutes.now, .qnow.now { color:var(--ok) }
@@ -428,7 +429,7 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
   --glass:rgba(8,8,10,.94); --glass-strong:rgba(24,24,30,.96); --glass-hi:rgba(255,255,255,.22); --glass-lo:rgba(255,255,255,.06);
   --glass-shadow:0 8px 30px rgba(0,0,0,.7); --ambient:0;
 }
-[data-night] * { text-shadow:0 0 7px color-mix(in srgb,currentColor 45%,transparent) }
+[data-night] * { text-shadow:0 0 6px color-mix(in srgb,currentColor 30%,transparent) }
 [data-night] .ic { filter:drop-shadow(0 0 3px color-mix(in srgb,currentColor 40%,transparent)) }
 [data-night] .lc, [data-night] .lc *, [data-night] .vm b, [data-night] .st.next { text-shadow:none; filter:none }
 [data-night] .ambient { display:none }
@@ -438,3 +439,47 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
 [data-night] input::placeholder { color:rgba(255,255,255,.7) }
 [data-night] .maplibregl-ctrl-attrib, [data-night] .maplibregl-ctrl-attrib a { background-color:var(--surface); color:#fff }
 [data-night] .maplibregl-ctrl-attrib-button { background-color:transparent; filter:invert(1) }
+
+
+/* One viewport anchor. Keep the safe area inside the tab bar. */
+.nav { height:var(--base); align-items:stretch; background:color-mix(in srgb,var(--surface) 93%,transparent) }
+.nav button { justify-content:center; gap:2px; min-width:0 }
+.nav button[aria-current=page] i::before { background:var(--brand-soft); box-shadow:none }
+.nav i { width:min(54px,100%); height:28px }
+@media (min-width:900px) { .sheet-body { margin-bottom:0 } }
+@media (max-width:899px) {
+  .nav { padding-top:0; border-radius:0; border-top:1px solid var(--line); box-shadow:0 -4px 16px #00000006 }
+  .sheet-body { padding-inline:max(14px,env(safe-area-inset-left)) max(14px,env(safe-area-inset-right)) }
+  .sheet-body input { font-size:16px }
+  .device[data-snap="2"] .legend { display:none }
+}
+@media (max-height:470px) and (max-width:899px) {
+  :root { --navh:50px }
+  .nav i { height:24px }
+}
+.map-warning { padding:8px 12px; background:var(--surface); color:var(--fg-2); border-radius:12px; font-size:13px; align-self:center }
+.sources a { color:inherit; line-height:1.8 }
+.origin-time { color:var(--fg-2); font-weight:550; margin-left:auto; font-variant-numeric:tabular-nums }
+.dep.svc .lcw { position:relative; max-width:100% }
+.dep.svc .moon { position:absolute; top:-8px; right:-6px; background:#393381; color:white; box-shadow:0 0 0 2px var(--surface) }
+.dep.svc .minutes { letter-spacing:-.04em; font-weight:750 }
+.dep.svc .minutes small { color:inherit; letter-spacing:0 }
+.dep.svc .tm { min-width:60px }
+.dep.svc .st, .dep.svc .delay { font-size:11.5px; border-radius:6px; padding:3px 7px }
+.dep.svc .st.next { background:var(--fg); color:var(--bg) }
+.dep.svc.cancelled s { color:var(--late) }
+.dep.svc .slot { font-size:13px; font-weight:650 }
+.dep.svc .hn { line-height:1.22; text-wrap:pretty; font-weight:650 }
+.dep.svc .slot .rt { color:inherit }
+.tile small { margin-top:auto }
+.tile-n { margin-bottom:4px }
+.qk small { max-width:100% }
+.dep.svc .minutes .roll { line-height:1 }
+.vm.est b { background:#555e68; color:white }
+@media (max-width:360px) {
+  .dep.svc { padding:12px }
+  .dep.svc .hn { font-size:15px }
+  .dep.svc .lc { font-size:14px; padding-inline:5px }
+  .origin-time { margin-left:0 }
+  .nav button { font-size:10px }
+}

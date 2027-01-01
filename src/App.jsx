@@ -5,8 +5,7 @@ import { t, setLang } from './i18n.js'
 import { useLiveTrip } from './live/useLiveTrip.js'
 import { pointAt, makeLine, stopDistances } from './live/geo.js'
 import { TH } from './live/engine.js'
-import { vehicleFor, tripUpdateFor } from './live/rt.js'
-import { tripIdCandidates } from './live/gtfs.js'
+import { applyRomeFeed, depInfo, freshFeed, groupTimes, occupancyLabel, tripStart } from './departures.js'
 import { diag } from './live/rt.js'
 import { rt, stat } from './live/instance.js'
 import { I, Glyph } from './icons.jsx'
@@ -14,10 +13,10 @@ import { GLYPH, STOPK } from './glyphs.js'
 import { addLayers, STYLES, showRoute, clearRoute, fitPts, fc, el, marker, reduced, vehEl } from './mapkit.js'
 import { CATS, CAT_COLOR, MODE_OF, modeCat, lineColor, onColor, lineName, nice, hav, walkMin, fmtTime, fmtDay, minutesUntil, romeHour, decode, ld, sv, nearestCity, bearing, stopCat, stopCats, guessCats, shortOperator, isNight, isMetroCode, delayMin, timeTone } from './util.js'
 
-const CFG = { RADIUS: 2000, REFRESH: 5,
+const CFG = { RADIUS: 2000, REFRESH: 20,
   // [how many, max metres] of the nearest stops to keep for every transport type
   PICK: { bus: [6, 600], metro: [3, 1800], train: [2, 2000], tram: [2, 1000], ferry: [1, 2000], other: [1, 1000] }, VEH: 20, CENTER: [41.8902, 12.4922] }
-const contact = window.APP_CONFIG?.contact || ''
+const contact = window.APP_CONFIG?.contact?.endsWith('@example.com') ? '' : window.APP_CONFIG?.contact || ''
 const CITIES = [
   { n: 'Rome', lat: 41.9028, lon: 12.4964, ops: [['ATAC', 'https://www.atac.roma.it'], ['Trenitalia', 'https://www.trenitalia.com']] },
   { n: 'Milan', lat: 45.4642, lon: 9.19, ops: [['ATM', 'https://www.atm.it'], ['Trenitalia', 'https://www.trenitalia.com']] },
@@ -45,19 +44,6 @@ function Delay({ sched, actual, rt, cancelled }) {
     : m <= -1 ? <span className={'delay early' + (m <= -5 ? ' big' : '')}><I.clock />{t('{n} min early', { n: -m })}</span>
     : <span className="delay ok">{t('On time')}</span>
 }
-// Green means the vehicle is operating now: real-time data exists AND the trip has already left its first stop.
-// A trip whose origin departure is still in the future stays neutral, even when it already has a real-time prediction.
-const tripStarted = (x) => {
-  const o = x.tripFrom, p = x.place
-  const first = o?.departure || o?.scheduledDeparture || (o?.stopId && o.stopId === p?.stopId ? p.departure : null)
-  return !first || new Date(first) <= Date.now()
-}
-const isRunning = (x, rt, cancelled) => rt && !cancelled && tripStarted(x)
-const depInfo = (x) => {
-  const p = x.place || x, dep = p.departure || p.arrival, sched = p.scheduledDeparture || p.scheduledArrival, rt = !!x.realTime, cancelled = !!(p.cancelled || x.cancelled)
-  const m = minutesUntil(dep)
-  return { dep, sched, rt, cancelled, m, tone: timeTone({ sched, actual: dep, rt, cancelled, now: isRunning(x, rt, cancelled) || (!!x.gps && !cancelled) }), late: rt ? delayMin(sched, dep) : 0 }
-}
 // the departure a passenger can actually take next (cancelled ones are skipped)
 const nextOf = (list) => list.find((y) => !depInfo(y).cancelled)
 const byNext = (groups) => [...groups].sort((a, b) => { const at = (g) => { const y = nextOf(g); return y ? +new Date(depInfo(y).dep) : Infinity }; return at(a) - at(b) })
@@ -65,8 +51,7 @@ function When({ x }) {
   const { dep, sched, rt, cancelled, m, tone, late } = depInfo(x), far = m >= 60
   return (
     <div className="tm">
-      <span className={'minutes ' + tone} style={rt && !cancelled ? { padding: '5px 8px', border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface)' } : undefined}>
-        {rt && !cancelled && <I.live />}
+      <span className={'minutes ' + tone}>
         {cancelled ? <s>{fmtTime(sched || dep)}</s> : m <= 0 ? <Roll k="n">{t('now')}</Roll> : !far ? <><Roll k={m}>{m}</Roll><small>{t('min')}</small></> : fmtTime(dep)}
       </span>
       {!cancelled && <span className="clock">
@@ -79,88 +64,69 @@ function When({ x }) {
 const STATION_CATS = ['metro', 'train', 'ferry']                    // stations (many platforms) are grouped; bus/tram poles are exact
 const isStationLike = (cats) => cats.some((c) => STATION_CATS.includes(c))
 const stopKey = (s) => (s.exact ? s.stopId : s.parentId || s.stopId)
-const sameStop = (a, b) => a === b || String(a).split('_').pop() === String(b).split('_').pop()
+const sameStop = (a, b) => a === b || (!String(b).includes('_') && String(a).endsWith('_' + b))
 // Only departures where a passenger can really get on at THIS stop: no terminus arrivals, no drop-off-only,
 // and (for bus/tram poles) nothing that belongs to a neighbouring pole of the same stop group (other side of the road, other direction).
-const boardable = (rows, s) => (rows || []).filter((x) => x.place?.departure && x.place.pickupType !== 'NOT_ALLOWED' && (!s.exact || !x.place.stopId || sameStop(x.place.stopId, s.stopId)))
+const boardable = (rows, s) => (rows || []).filter((x) => x.place?.departure && x.place.pickupType !== 'NOT_ALLOWED' && x.pickupDropoffType !== 'NOT_ALLOWED' && (!s.exact || !x.place.stopId || sameStop(x.place.stopId, s.stopId)))
 // ---- Rome buses and trams: official Roma Mobilità live data on the departure list (only when APP_CONFIG.rtProxy is set) ----
 // A row changes only when the official feed carries the very same trip id. Anything unmatched stays exactly as Transitous sent it.
 const inRome = (s) => s.lat > 41.6 && s.lat < 42.2 && s.lon > 12.2 && s.lon < 12.9
-let fleet = { t: 0, p: null }   // one vehicle feed shared by every stop, refreshed at most every 15 s
-const romeVehicles = () => {
-  if (Date.now() - fleet.t > 15000) fleet = { t: Date.now(), p: rt.get('vehicles', { all: '1' }) }
-  return fleet.p
+const feedCache = new Map()
+function readFeed(kind, params) {
+  const key = kind + JSON.stringify(params)
+  const hit = feedCache.get(key)
+  if (hit && hit.until > Date.now()) return hit.promise
+  if (feedCache.size > 48) feedCache.delete(feedCache.keys().next().value)
+  const entry = { until: Date.now() + 20000, promise: rt.get(kind, params) }
+  feedCache.set(key, entry)
+  return entry.promise
 }
+
 async function withRomeLive(rows, s) {
   if (!window.APP_CONFIG?.rtProxy || !inRome(s)) return rows
-  const wanted = (x) => ['bus', 'tram'].includes(modeCat(x.mode)) && x.tripId && Math.abs(minutesUntil(x.place.departure)) <= 90   // trip ids repeat daily: near departures only
-  const stopIds = [...new Set(rows.filter(wanted).map((x) => String(x.place.stopId || '').split('_').pop()).filter(Boolean))].slice(0, 4)
-  if (!stopIds.length) return rows
-  try {
-    const [veh, ...ups] = await Promise.all([romeVehicles(), ...stopIds.map((stop) => rt.get('trips', { stop }))])
-    const nowS = Date.now() / 1000
-    return rows.map((x) => {
-      if (!wanted(x)) return x
-      const ids = tripIdCandidates(x.tripId), stop = String(x.place.stopId || '').split('_').pop()
-      let v = null, tu = null
-      for (const id of ids) {
-        v = v || (veh.ok ? vehicleFor(veh.feed, id) : null)
-        for (const u of ups) tu = tu || (u.ok ? tripUpdateFor(u.feed, id) : null)
-      }
-      // a fresh official GPS fix on this trip, and the trip has left its first stop = running now
-      const gps = !!v && !!(v.ts || veh.feedTs) && nowS - (v.ts || veh.feedTs) <= TH.DELAYED && tripStarted(x)
-      let out = gps ? { ...x, gps } : x
-      const stu = tu?.stu?.find((u) => u.stopId === stop)
-      if (tu?.trip?.rel === 3 || stu?.rel === 1) return { ...out, cancelled: true }
-      const ev = [stu?.departure, stu?.arrival].find((e) => e && (e.time || e.delay != null))
-      if (ev) {
-        const sched = x.place.scheduledDeparture || x.place.departure
-        const at = new Date(ev.time ? ev.time * 1000 : +new Date(sched) + ev.delay * 1000).toISOString()
-        out = { ...out, realTime: true, place: { ...x.place, departure: at, scheduledDeparture: sched } }
-      }
-      return out
-    }).sort((a, b) => new Date(a.place.departure) - new Date(b.place.departure))
-  } catch { return rows }   // live service unreachable or unreadable: keep the normal list
+  const stop = x => String(x.place.stopId || '').split('_').pop()
+  const wanted = x => ['bus', 'tram'].includes(modeCat(x.mode)) && x.tripId && (!x.routeId || x.routeId.startsWith('it-Lazio-Rome_')) && Math.abs(minutesUntil(x.place.departure)) <= 90
+  const ids = [...new Set(rows.filter(wanted).map(stop).filter(Boolean))].slice(0, 4)
+  if (!ids.length) return rows
+  const [vehicles, ...updates] = await Promise.all([readFeed('vehicles', { all: '1' }), ...ids.map(stop => readFeed('trips', { stop }))])
+  return rows.map(x => wanted(x) ? applyRomeFeed(x, vehicles, updates[ids.indexOf(stop(x))]) : x)
 }
-async function stopRows(s, n, ttl = 4) {
+
+async function stopRows(s, n, ttl = 15) {
   const r = await get('/api/v1/stoptimes', { stopId: stopKey(s), n: s.exact ? Math.min(60, n * 2) : n }, { ttl })
-  return withRomeLive(boardable(r.stopTimes, s), s)
+  return boardable(r.stopTimes, s).map(x => ({ ...x, checkedAt: Date.now() }))
 }
-const slimRow = (x) => ({ place: { stopId: x.place?.stopId, departure: x.place?.departure, arrival: x.place?.arrival, scheduledDeparture: x.place?.scheduledDeparture, track: x.place?.track, scheduledArrival: x.place?.scheduledArrival, pickupType: x.place?.pickupType, cancelled: x.place?.cancelled }, realTime: x.realTime, cancelled: x.cancelled, displayName: x.displayName, routeShortName: x.routeShortName, tripShortName: x.tripShortName, headsign: x.headsign, tripTo: x.tripTo && { name: x.tripTo.name }, tripFrom: x.tripFrom && { stopId: x.tripFrom.stopId, departure: x.tripFrom.departure, scheduledDeparture: x.tripFrom.scheduledDeparture }, agencyName: x.agencyName, tripId: x.tripId, routeColor: x.routeColor, routeType: x.routeType, routeLongName: x.routeLongName, mode: x.mode })
+
+const savedRows = rows => rows?.map(x => ({ ...x, saved: true, realTime: false, gpsAt: null, occupancy: null }))
+const savedStops = stops => stops.map(s => ({ ...s, times: savedRows(s.times) }))
+const slimRow = (x) => ({ place: { stopId: x.place?.stopId, departure: x.place?.departure, arrival: x.place?.arrival, scheduledDeparture: x.place?.scheduledDeparture, track: x.place?.track, scheduledArrival: x.place?.scheduledArrival, pickupType: x.place?.pickupType, cancelled: x.place?.cancelled }, saved: true, cancelled: x.cancelled || x.tripCancelled, routeId: x.routeId, agencyId: x.agencyId, displayName: x.displayName, routeShortName: x.routeShortName, tripShortName: x.tripShortName, headsign: x.headsign, tripTo: x.tripTo && { name: x.tripTo.name }, tripFrom: x.tripFrom && { stopId: x.tripFrom.stopId, departure: x.tripFrom.departure, scheduledDeparture: x.tripFrom.scheduledDeparture }, agencyName: x.agencyName, tripId: x.tripId, routeColor: x.routeColor, routeType: x.routeType, routeLongName: x.routeLongName, mode: x.mode })
 const cacheGet = (k) => { const c = ld(k, null); return c && Date.now() - c.t < 12 * 3600e3 ? c : null }   // last good copy for tunnels / metro / bad signal
-function groupTimes(times, cat) {
-  const g = new Map()
-  for (const x of times || []) {
-    if (cat !== 'all' && modeCat(x.mode) !== cat) continue
-    if (minutesUntil(x.place.departure || x.place.arrival) < -1) continue
-    const k = (x.displayName || x.routeShortName || x.tripShortName) + '|' + (x.headsign || '')
-    if (!g.has(k)) g.set(k, [])
-    g.get(k).push(x)
-  }
-  return [...g.values()]
-}
 // Departure board row: line number | destination, operator, status | next time (largest) ... then the later times underneath
 function DepRow({ list, onOpen, i = 0, next = false }) {
   const x = nextOf(list) || list[0], p = x.place || {}, name = x.displayName || x.routeShortName || x.tripShortName, cat = modeCat(x.mode)
-  const { sched, dep, rt, cancelled } = depInfo(x)
+  const { sched, dep, rt, cancelled, gps, start } = depInfo(x)
+  const occupancy = gps && occupancyLabel(x.occupancy)
+  const origin = start > Date.now() && start < Date.parse(dep) && start - Date.now() < 24 * 3600000
   const later = list.filter((y) => y !== x).slice(0, 3)
   const sub = [shortOperator(x.agencyName), p.track && `${t('Platform')} ${p.track}`].filter(Boolean).join(' · ')
   return (
-    <button className={'dep svc' + (cat === 'train' || cat === 'ferry' ? ' compact' : '') + (next ? ' is-next' : '') + (cancelled ? ' cancelled' : '')} style={{ '--i': i }} onClick={() => onOpen(x)}>
+    <button className={'dep svc' + (cat === 'train' || cat === 'ferry' ? ' compact' : '') + (next ? ' is-next' : '') + (cancelled ? ' cancelled' : '')} style={{ '--i': i }} disabled={!x.tripId} onClick={() => onOpen(x)}>
       <span className="sr-main">
         <span className="sr-line"><Chip name={name} color={x.routeColor} mode={x.mode} src={x} /></span>
         <span className="hd">
           <span className="hn">{nice(x.headsign || x.tripTo?.name || '')}</span>
           {sub && <small className="sub">{sub}</small>}
-          <span className="sr-status">
-            {next && <span className="st next">{t('Next')}</span>}
-            {!cancelled && <span className="st">{rt && <I.live />}{t(rt ? 'Live' : 'Scheduled')}</span>}
-            <Delay sched={sched} actual={dep} rt={rt} cancelled={cancelled} />
-          </span>
         </span>
         <When x={x} />
       </span>
-      {later.length > 0 && <span className="sr-next"><span className="lbl">{t('then')}</span>{later.map((y, k) => {
+      <span className="sr-status">
+        {next && <span className="st next">{t('Next')}</span>}
+        {!cancelled && <span className="st">{(rt || gps) && <I.live />}{t(x.saved ? 'Saved' : gps ? 'LIVE GPS' : rt ? 'Live' : 'Scheduled')}</span>}
+        <Delay sched={sched} actual={dep} rt={rt} cancelled={cancelled} />
+        {occupancy && !cancelled && <span className="st">{t(occupancy)}</span>}
+        {origin && !cancelled && <span className="origin-time">{t('Starts at {time}', { time: fmtTime(start) })}</span>}
+      </span>
+      {later.length > 0 && <span className="sr-next"><span className="lbl">{t('Then')}</span>{later.map((y, k) => {
         const d = depInfo(y), tone = d.tone === 'now' ? 'tx now' : d.tone
         return <span key={k} className={'slot ' + tone}>{d.rt && !d.cancelled && <I.live />}{d.cancelled ? <><s>{fmtTime(d.sched || d.dep)}</s><em>{t('Cancelled')}</em></> : <>{fmtTime(d.dep)}{d.late >= 1 && <em>+{d.late}</em>}</>}</span>
       })}</span>}
@@ -211,8 +177,9 @@ export default function App() {
   const [stack, setStack] = useState([])
   const [dir, setDir] = useState('fade')
   const [me, setMe] = useState(null)
+  const [mapUnavailable, setMapUnavailable] = useState(false)
   const [onboard, setOnboard] = useState(() => !ld('onboarded', false))
-  const [nearby, setNearby] = useState(() => { const c = cacheGet('cache.nearby'); return c ? { stops: c.stops, loading: true, error: null, updated: c.t, cached: c.t, center: c.center } : { stops: [], loading: true, error: null, updated: 0 } })
+  const [nearby, setNearby] = useState(() => { const c = cacheGet('cache.nearby'); return c ? { stops: savedStops(c.stops), loading: true, error: null, updated: c.t, cached: c.t, center: c.center } : { stops: [], loading: true, error: null, updated: 0 } })
   const [filter, setFilter] = useState('all')
   const [stTab, setStTab] = useState('near')
   const [favStops, setFavStops] = useState(() => ld('favStops', []))
@@ -238,7 +205,17 @@ export default function App() {
   const meRef = useRef(null), mk = useRef({}), sheetPx = useRef(0)
   const screen = stack[stack.length - 1] || { t: tab }
 
-  const push = (s) => { setDir('fwd'); setStack((a) => [...a, s]) }
+  useLayoutEffect(() => { const body = document.getElementById('body'); if (body) body.scrollTop = 0 }, [screen.t, screen.ref?.tripId, screen.s?.stopId])
+  useEffect(() => { document.documentElement.lang = lang }, [lang])
+  const [, refreshClock] = useState(0)
+  useEffect(() => {
+    const clock = () => { if (!document.hidden) refreshClock(n => n + 1) }
+    const timer = setInterval(clock, 10000)
+    document.addEventListener('visibilitychange', clock)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', clock) }
+  }, [])
+
+  const push = (s) => { if (s.t === 'trip' || s.t === 'detail') setSnap(1); setDir('fwd'); setStack((a) => [...a, s]) }
   const pop = () => { setDir('back'); setStack((a) => a.slice(0, -1)) }
   const goTab = (k) => { setDir('fade'); setStack([]); setTab(k); if (k === 'home' || k === 'nearby') setSnap((s) => Math.max(s, 1)) }
   const saveUser = (u) => { setUserState(u); sv('user', u) }
@@ -268,7 +245,7 @@ export default function App() {
     return () => { window.removeEventListener('resize', r); window.visualViewport?.removeEventListener('resize', r); mq?.removeEventListener?.('change', f) }
   }, [])
   useEffect(() => { const night = theme === 'night'; document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.toggleAttribute('data-night', night); document.querySelector('meta[name=theme-color]')?.setAttribute('content', night ? '#000000' : dark ? '#0B0F0D' : '#0B6B4F') }, [dark, theme])
-  const snaps = useMemo(() => { const a = H - base; return [Math.round(a * 0.34), Math.round(a * 0.6), a - 78] }, [H, base])
+  const snaps = useMemo(() => { const a = Math.max(0, H - base); return [Math.round(a * 0.34), Math.round(a * 0.6), Math.max(Math.round(a * 0.6), a - 78)] }, [H, base])
   const FULLS = ['home', 'lines', 'tickets', 'more', 'plan', 'place', 'signin', 'signup', 'profile', 'livestatus']
   const full = !wide && FULLS.includes(screen.t)
   const fullRef = useRef(false); fullRef.current = full
@@ -281,22 +258,32 @@ export default function App() {
     const off = wide ? [210, 0] : fullRef.current ? [0, 0] : [0, (topH - sheetPx.current - baseRef.current) / 2]
     m.flyTo({ center: ll, zoom, offset: off, duration: reduced() ? 0 : 900 })
   }
-  const pad = () => { const top = (topEl.current?.offsetHeight || 70) + 18; return wide ? { top, bottom: 60, left: 450, right: 60 } : { top, bottom: sheetPx.current + baseRef.current + 28, left: 36, right: 36 } }
+  const pad = () => {
+    const top = (topEl.current?.offsetHeight || 70) + 18
+    if (wide) return { top, bottom: 60, left: 450, right: 60 }
+    const bottom = sheetPx.current + baseRef.current + 20
+    const scale = Math.min(1, Math.max(0, H - 80) / (top + bottom))
+    return { top: Math.floor(top * scale), bottom: Math.floor(bottom * scale), left: 28, right: 28 }
+  }
 
   /* map */
   const mapPos = useRef(CFG.CENTER)
   useEffect(() => {
-    const m = new maplibregl.Map({ container: mapEl.current, style: STYLES[dark ? 'dark' : 'light'][0], center: [CFG.CENTER[1], CFG.CENTER[0]], zoom: 13.5, attributionControl: false })
+    let m
+    try { m = new maplibregl.Map({ container: mapEl.current, style: STYLES[dark ? 'dark' : 'light'][0], center: [CFG.CENTER[1], CFG.CENTER[0]], zoom: 13.5, attributionControl: false }) } catch { setMapUnavailable(true); return }
     m.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: `<a href="https://transitous.org/sources" target="_blank" rel="noreferrer">Transitous</a>${contact ? ' · ' + contact : ''}` }), 'bottom-left')
     const fold = () => { const b = m.getContainer().querySelector('.maplibregl-ctrl-attrib'); b?.classList.remove('maplibregl-compact-show'); b?.removeAttribute('open') }
-    m.on('load', fold); m.on('resize', fold); m.on('style.load', fold); setTimeout(fold, 400)
+    m.on('load', fold); m.on('resize', fold); m.on('style.load', fold); const foldTimer = setTimeout(fold, 400)
     map.current = m
     let fb = 0
-    m.on('style.load', () => { clearTimeout(fb); addLayers(m, darkRef.current); ready.current = true; loadStopsLayer() })
-    m.on('error', (e) => { if (!m.isStyleLoaded() && !fb && /style|Failed|fetch/i.test(String(e?.error?.message || ''))) fb = setTimeout(() => m.setStyle(STYLES[dark ? 'dark' : 'light'][1]), 0) })
+    m.on('style.load', () => { clearTimeout(fb); setMapUnavailable(false); addLayers(m, darkRef.current); ready.current = true; loadStopsLayer() })
+    m.on('error', (e) => { if (!ready.current && !e.sourceId) {
+      if (!fb) fb = setTimeout(() => m.setStyle(STYLES[darkRef.current ? 'dark' : 'light'][1]), 0)
+      else setMapUnavailable(true)
+    } })
     m.on('click', 'stops', (e) => { const p = e.features[0].properties; const ex = p.exact === true || p.exact === 'true'; push({ t: 'stop', s: { stopId: p.id, parentId: ex ? undefined : p.id, exact: ex, name: p.name, lat: +p.lat, lon: +p.lon } }) })
     m.on('moveend', () => { const c = m.getCenter(); mapPos.current = [c.lat, c.lng]; clearTimeout(loadStopsLayer.tm); loadStopsLayer.tm = setTimeout(loadStopsLayer, 500) })
-    return () => { ready.current = false; m.remove() }
+    return () => { ready.current = false; clearTimeout(foldTimer); clearTimeout(fb); clearTimeout(loadStopsLayer.tm); m.remove(); map.current = null }
   }, [])
   useEffect(() => { // theme change -> restyle
     const m = map.current; if (!m || !m.isStyleLoaded()) return
@@ -319,7 +306,16 @@ export default function App() {
     mk.current.me?.remove()
     mk.current.me = marker(map.current, el('mk-me', '<i></i>'), me[0], me[1])
   }, [me])
-  useEffect(() => { if (!onboard) locate(true).then((c) => loadNearby(c || undefined)) }, [onboard])
+  useEffect(() => {
+    if (onboard) return
+    if (ld('useLocation', false)) locate(true).then(c => loadNearby(c || CFG.CENTER))
+    else loadNearby(CFG.CENTER)
+  }, [onboard])
+  const findMe = async () => {
+    const c = await locate(true)
+    if (c) { sv('useLocation', true); loadNearby(c) }
+    else say(t('Location unavailable. Choose a stop on the map.'))
+  }
 
   /* nearby stops + departures */
   const nbReq = useRef(0)
@@ -330,6 +326,7 @@ export default function App() {
     const R = CFG.RADIUS, dLa = R / 111320, dLo = R / (111320 * Math.cos((center[0] * Math.PI) / 180))
     try {
       const raw = await get('/api/v1/map/stops', { min: `${center[0] - dLa},${center[1] - dLo}`, max: `${center[0] + dLa},${center[1] + dLo}` }, { ttl: 300 })
+      if (id !== nbReq.current) return
       const groups = new Map()
       for (const s of raw) {
         const d = hav(center, [s.lat, s.lon]); if (d > R) continue
@@ -348,35 +345,72 @@ export default function App() {
       const list = [...new Set([...firsts, ...byDist])]
       const results = await Promise.all(list.map(async (s) => {
         const n = s.cats.length === 1 && s.cats[0] === 'bus' ? 14 : 30
-        try { return { ...s, n, times: await stopRows(s, n) } } catch { return { ...s, n, times: null } }
+        try {
+          const times = await stopRows(s, n)
+          if (id !== nbReq.current) return { ...s, n, times: null }
+          if (!silent) setNearby(old => {
+            if (old.center !== center || old.updated) return old
+            const stops = old.stops.filter(x => list.some(v => v.key === x.key) && x.key !== s.key)
+            stops.push({ ...s, n, times })
+            return { ...old, stops: stops.sort((a,b) => list.findIndex(v => v.key === a.key) - list.findIndex(v => v.key === b.key)) }
+          })
+          return { ...s, n, times }
+        } catch { return { ...s, n, times: null } }
       }))
       if (id !== nbReq.current) return
       if (results.length && results.every((r) => r.times === null)) throw new Error('all failed')
       const al = new Map()
       results.forEach((r) => (r.times || []).forEach((x) => (x.place?.alerts || []).forEach((a) => a.headerText && al.set(a.headerText, a))))
-      setAlerts((old) => { const m = new Map(old.map((a) => [a.headerText, a])); al.forEach((v, k) => m.set(k, v)); return [...m.values()] })
+      setAlerts([...al.values()])
       setNearby({ stops: results, loading: false, error: null, updated: Date.now(), cached: 0, center })
+      enrich(results, id)
       sv('cache.nearby', { t: Date.now(), center, stops: results.filter((x) => x.times).slice(0, 12).map((x) => ({ ...x, times: x.times.slice(0, 24).map(slimRow) })) })
-    } catch (e) { if (id === nbReq.current) setNearby((n) => { if (n.stops.length) return { ...n, loading: false, error: e.message || 'error', cached: n.cached || n.updated }; const c = cacheGet('cache.nearby'); return c ? { stops: c.stops, loading: false, error: e.message || 'error', updated: c.t, cached: c.t, center: c.center } : { ...n, loading: false, error: e.message || 'error' } }) }
+    } catch (e) { if (id === nbReq.current) setNearby((n) => { if (n.stops.length) return { ...n, stops: savedStops(n.stops), loading: false, error: e.message || 'error', cached: n.cached || n.updated }; const c = cacheGet('cache.nearby'); return c ? { stops: savedStops(c.stops), loading: false, error: e.message || 'error', updated: c.t, cached: c.t, center: c.center } : { ...n, loading: false, error: e.message || 'error' } }) }
   }, [])
-  useEffect(() => { // auto refresh while visible
-    const id = setInterval(() => document.visibilityState === 'visible' && !onboard && loadNearby(nearby.center, true), 60000)
-    return () => clearInterval(id)
-  }, [nearby.center, onboard, loadNearby])
+  function enrich(stops, id) {
+    for (const s of stops) {
+      if (!s.times?.length || !inRome(s)) continue
+      withRomeLive(s.times, s).then(times => {
+        if (id !== nbReq.current || times === s.times) return
+        setNearby(old => ({ ...old, stops: old.stops.map(x => x.key === s.key && x.times === s.times ? { ...x, times } : x) }))
+      }).catch(() => {}) // The scheduled board remains available on provider errors.
+    }
+  }
+  useEffect(() => {
+    if (onboard) return
+    const refresh = () => {
+      if (!document.hidden && !nbRef.current.loading && ['home', 'nearby', 'lines'].includes(scrRef.current)) loadNearby(nbRef.current.center, true)
+    }
+    const id = setInterval(refresh, 90000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', refresh) }
+  }, [onboard, loadNearby])
   useEffect(() => { if (!nearby.loading) { setSlow(false); return } const id = setTimeout(() => setSlow(true), 7000); return () => clearTimeout(id) }, [nearby.loading])
   useEffect(() => { if (!gpsWait) { setGpsSlow(false); return } const id = setTimeout(() => setGpsSlow(true), 7000); return () => clearTimeout(id) }, [gpsWait])
   const nbRef = useRef(nearby); nbRef.current = nearby
   const scrRef = useRef(screen.t); scrRef.current = screen.t
-  useEffect(() => { // quiet background refresh of the departures on screen (no visible timer)
+  useEffect(() => {
     if (onboard) return
-    const id = setInterval(async () => {
-      if (document.visibilityState !== 'visible') return
-      const k = scrRef.current, n = k === 'home' ? 3 : k === 'nearby' ? 8 : 0
-      if (!n) return
-      const res = await Promise.all(nbRef.current.stops.slice(0, n).map((s) => stopRows(s, s.n || 14).catch(() => null)))
-      setNearby((o) => ({ ...o, updated: Date.now(), ...(res.some(Boolean) ? { cached: 0, error: null } : {}), stops: o.stops.map((s, i) => (i < n && res[i] ? { ...s, times: res[i] } : s)) }))
+    let busy = false, disposed = false
+    const timer = setInterval(async () => {
+      const current = nbRef.current, id = nbReq.current
+      if (busy || document.hidden || current.loading || current.error || !['home', 'nearby'].includes(scrRef.current)) return
+      busy = true
+      const fresh = await Promise.all(current.stops.slice(0, 4).map(async s => {
+        try { return { ...s, times: await stopRows(s, s.n || 14) } }
+        catch { return { ...s, times: savedRows(s.times) } }
+      }))
+      busy = false
+      if (disposed || id !== nbReq.current || !fresh.length) return
+      if (fresh.every(s => !s.times || s.times[0]?.saved)) {
+        setNearby(old => ({ ...old, stops: savedStops(old.stops), error: 'offline', cached: old.updated }))
+        return
+      }
+      const index = new Map(fresh.map(s => [s.key, s]))
+      setNearby(old => ({ ...old, updated: Date.now(), stops: old.stops.map(s => index.get(s.key) || s) }))
+      enrich(fresh.filter(s => !s.times?.[0]?.saved), id)
     }, CFG.REFRESH * 1000)
-    return () => clearInterval(id)
+    return () => { disposed = true; clearInterval(timer) }
   }, [onboard])
 
   const loadStopsLayer = useCallback(async () => {
@@ -421,12 +455,13 @@ export default function App() {
   const legendCats = screen.t === 'trip' ? [modeCat(screen.ref.mode)] : screen.t === 'nearby' ? CATS.filter((c) => c !== 'all' && nearby.stops.some((x) => (x.times || []).some((y) => modeCat(y.mode) === c))) : []
   const strikeEl = strike && !strikeOff && (
     <div className="strike" role="alert"><I.warn /><a href="https://scioperi.mit.gov.it/mit2/public/scioperi" target="_blank" rel="noreferrer"><b>{t('Strike alert')}</b> {strike.headerText}</a><button onClick={() => setStrikeOff(true)} aria-label="Close"><I.close /></button></div>)
-  const common = { push, pop, openTrip, map, say, pad, snap, setSnap, wide, flyVis, estPos }
+  const common = { mapPos, findMe, push, pop, openTrip, map, say, pad, snap, setSnap, wide, flyVis, estPos }
 
   return (
     <div data-screen={screen.t} className={'device boot' + boot + (laid ? ' laid' : '')} ref={appEl} style={{ '--sheet': sheetH + 'px' }} data-snap={snap} data-full={full}>
       <div ref={mapEl} className="map" role="region" aria-label="Map" />
       <div className="topbar" ref={topEl}>
+        {mapUnavailable && <div className="map-warning" role="status">{t('Map unavailable. Timetables still work.')}</div>}
         <div className="brandbar">
           <div className="logo"><i><I.nav /></i><span className="wm"><b>Go</b>Italia</span></div>
           <span className="spacer" />
@@ -436,14 +471,14 @@ export default function App() {
         {legendCats.length > 0 && (
           <div className="legend">{screen.t === 'trip' && tripLive && <span><i className="d rt" />{t('Live position')}</span>}{legendCats.map((c) => { const Ic = I[c]; return <span key={c}><span className="lg" style={{ background: '#' + CAT_COLOR[c] }}><Ic /></span>{t(c[0].toUpperCase() + c.slice(1))}</span> })}</div>)}
       </div>
-      <button className="fab" onClick={() => locate(true)} aria-label={t('My location')}><I.locate /></button>
+      <button className="fab" onClick={findMe} aria-label={t('My location')}><I.locate /></button>
 
       <i className="probe" ref={probeEl} />
       <section className="sheet" aria-label="Panel" ref={sheetEl}>
         <div className="ambient" aria-hidden="true"><i /><i /><i /></div>
         <div className="grab" role="button" tabIndex={0} aria-label="Resize" onPointerDown={gDown} onPointerMove={gMove} onPointerUp={gUp} onPointerCancel={gUp} onKeyDown={(e) => e.key === 'Enter' && setSnap((snap + 1) % 3)}><span /></div>
         <div className="sheet-body" id="body">
-          {['home', 'nearby', 'lines'].includes(screen.t) && <NetBanner slow={slow} error={nearby.error} cached={nearby.cached} gpsSlow={gpsSlow} onRetry={() => loadNearby()} onLocate={() => locate(true)} />}
+          {['home', 'nearby', 'lines'].includes(screen.t) && <NetBanner slow={slow} error={nearby.error} cached={nearby.cached} gpsSlow={gpsSlow} onRetry={() => loadNearby()} onLocate={findMe} />}
           <div key={screen.t + (screen.ref?.tripId || screen.s?.stopId || screen.i || '')} className={'screen ' + dir}>
             {full && <div className="pagehead"><div className="logo"><i><I.nav /></i><span className="wm"><b>Go</b>Italia</span></div>{nearby.error && <span className="badge-off">{t('Offline')}</span>}</div>}
             {full && strikeEl}
@@ -473,9 +508,9 @@ export default function App() {
         <div className="overlay"><div className="onb">
           <div className="logo big"><i><I.nav /></i></div>
           <h2>{t('Live buses, trams, metro and trains')}</h2>
-          <p>{t('Allow location to see the stops and departures around you. It never leaves your device.')}</p>
-          <button className="btn primary" onClick={() => { sv('onboarded', true); setOnboard(false) }}>{t('Use my location')}</button>
-          <button className="btn tonal" onClick={() => { sv('onboarded', true); meRef.current = null; setOnboard(false) }}>{t('Not now, show Rome')}</button>
+          <p>{t('Use your location to find nearby stops. Map and transit services receive the coordinates needed for your search.')}</p>
+          <button className="btn primary" onClick={() => { sv('onboarded', true); sv('useLocation', true); setOnboard(false) }}>{t('Use my location')}</button>
+          <button className="btn tonal" onClick={() => { sv('onboarded', true); sv('useLocation', false); meRef.current = null; setOnboard(false) }}>{t('Not now, show Rome')}</button>
         </div></div>)}
     </div>
   )
@@ -485,7 +520,7 @@ export default function App() {
 function StopCard({ s, onOpen, openTrip, cat = 'all', max = 4, i = 0 }) {
   const [open, setOpen] = useState(false)
   const all = byNext(groupTimes(s.times, cat)), cats = new Set((s.times || []).map((x) => modeCat(x.mode)))
-  const sc = s.cats?.length ? stopCat(s.modes || []) || s.cats[0] : [...cats][0] || 'bus'
+  const sc = s.modes?.length ? stopCat(s.modes) : s.cats?.[0] || [...cats][0] || 'bus'
   const base = sc === 'train' || sc === 'ferry' ? Math.min(max, 2) : max, groups = open ? all : all.slice(0, base), hidden = all.length - base
   const lines = [...new Set((s.times || []).map((x) => lineName(x.displayName || x.routeShortName)))].slice(0, 7).join(', ')
   return (
@@ -537,14 +572,14 @@ function Home({ push, openTrip, nearby, loadNearby, startPlan, goTab, favs }) {
   )
 }
 
-function Nearby({ push, openTrip, nearby, loadNearby, filter, setFilter, stTab, setStTab, favStops }) {
+function Nearby({ mapPos, push, openTrip, nearby, loadNearby, filter, setFilter, stTab, setStTab, favStops }) {
   const cats = new Set(nearby.stops.flatMap((s) => [...(s.cats || []), ...(s.times || []).map((x) => modeCat(x.mode))]))
   const list = filter === 'all' ? nearby.stops : nearby.stops.filter((s) => (s.cats || []).includes(filter) || groupTimes(s.times, filter).length)
   return (
     <>
       <div className="tabs2"><button aria-pressed={stTab === 'near'} onClick={() => setStTab('near')}>{t('Nearest stops')}</button><button aria-pressed={stTab === 'fav'} onClick={() => setStTab('fav')}>★ {t('Favourites')}</button></div>
       {stTab === 'near' ? (<>
-        <div className="row between"><Modes cats={cats} value={filter} onChange={setFilter} /><button className="icbtn" onClick={() => loadNearby()} aria-label="Refresh"><I.refresh /></button></div>
+        <div className="row between"><Modes cats={cats} value={filter} onChange={setFilter} /><button className="icbtn" onClick={() => loadNearby(mapPos.current)} aria-label="Refresh"><I.refresh /></button></div>
         {nearby.loading && !nearby.stops.length && <Skel n={4} />}
         <div className="stagger">{list.map((s, i) => <StopCard key={s.key} s={s} i={i} cat={filter} openTrip={openTrip} onOpen={(x) => push({ t: 'stop', s: x })} />)}</div>
       </>) : favStops.length ? favStops.map((f) => (
@@ -556,22 +591,42 @@ function Nearby({ push, openTrip, nearby, loadNearby, filter, setFilter, stTab, 
 
 function StopView({ s, pop, openTrip, map, nearby, fav, toggleFav, me, snap, setSnap, flyVis }) {
   const ck = 'cache.stop.' + stopKey(s), [offline, setOffline] = useState(0)
-  const [times, setTimes] = useState(() => nearby.stops.find((x) => stopKey(x) === stopKey(s))?.times || cacheGet(ck)?.rows || null)
-  const [f, setF] = useState('all'), [upd, setUpd] = useState(0), [busy, setBusy] = useState(false)
-  const load = useCallback(async () => { setBusy(true); try { const rows = await stopRows(s, 30, 4); setTimes(rows); setUpd(Date.now()); setOffline(0); sv(ck, { t: Date.now(), rows: rows.slice(0, 40).map(slimRow) }) } catch { const c = cacheGet(ck); if (c) { setTimes((x) => (x && x.length ? x : c.rows)); setOffline(c.t) } else setTimes((x) => x || []) } setBusy(false) }, [s])
-  useEffect(() => { load(); const id = setInterval(load, CFG.REFRESH * 1000); const m = map.current; flyVis([s.lon, s.lat], 16.2); const mkr = marker(m, el('mk-stop', '<i></i>'), s.lat, s.lon); return () => { clearInterval(id); mkr.remove() } }, [s])
-  useEffect(() => { const id = setInterval(() => setUpd((u) => u), 15000); return () => clearInterval(id) }, [])
+  const [times, setTimes] = useState(() => nearby.stops.find(x => stopKey(x) === stopKey(s))?.times || savedRows(cacheGet(ck)?.rows) || null)
+  const [f, setF] = useState('all')
+  const busy = useRef(false)
+  const load = useCallback(async () => {
+    if (busy.current || document.hidden) return
+    busy.current = true
+    try {
+      const rows = await stopRows(s, 30)
+      setTimes(rows); setOffline(0)
+      sv(ck, { t: Date.now(), rows: rows.slice(0, 40).map(slimRow) })
+      setTimes(await withRomeLive(rows, s).catch(() => rows))
+    } catch {
+      const c = cacheGet(ck)
+      setTimes(x => savedRows(x?.length ? x : c?.rows || [])); setOffline(c?.t || -1)
+    } finally { busy.current = false }
+  }, [s])
+  useEffect(() => {
+    load()
+    const id = setInterval(load, CFG.REFRESH * 1000), m = map.current
+    document.addEventListener('visibilitychange', load)
+    flyVis([s.lon, s.lat], 16.2)
+    const mkr = m && marker(m, el('mk-stop', '<i></i>'), s.lat, s.lon)
+    return () => { clearInterval(id); mkr?.remove(); document.removeEventListener('visibilitychange', load) }
+  }, [s])
   const cats = new Set((times || []).map((x) => modeCat(x.mode))), groups = byNext(groupTimes(times, f))
   const d = me ? hav(me, [s.lat, s.lon]) : null
   return (
     <>
       <div className="head"><button className="back" onClick={pop}><I.back />{t('Back')}</button><button className={'icbtn star' + (fav ? ' on' : '')} onClick={toggleFav} aria-label={t(fav ? 'Remove from favourites' : 'Add to favourites')}><I.star on={fav} /></button></div>
+      {offline < 0 && <NetBanner error onRetry={load} />}
       {offline > 0 && <div className="netbar warn" role="status"><span>{t('Offline: showing saved data from {t}', { t: fmtTime(offline) })}</span><button onClick={load}>{t('Retry')}</button></div>}
       <h1 className="title">{nice(s.name)}</h1>
       <p className="muted">{d != null && t('{m} min walk', { m: walkMin(d) })}</p>
       <div className="row between"><Modes cats={cats} value={f} onChange={setF} /></div>
       {times === null && <Skel />}
-      <div className="card stagger">{groups.map((g, i) => <DepRow key={i} i={i} list={g} onOpen={openTrip} next={i === 0 && !!nextOf(g)} />)}{times && !groups.length && <p className="muted pad">{t('No departures in the next hour.')}</p>}</div>
+      <div className="card stagger">{groups.map((g, i) => <DepRow key={i} i={i} list={g} onOpen={openTrip} next={i === 0 && !!nextOf(g)} />)}{times && !groups.length && offline >= 0 && <p className="muted pad">{t('No departures in the next hour.')}</p>}</div>
     </>
   )
 }
@@ -579,40 +634,62 @@ function StopView({ s, pop, openTrip, map, nearby, fav, toggleFav, me, snap, set
 function TripView({ ref0, pop, map, pad, setTripLive, estPos }) {
   const [d, setD] = useState(null), [err, setErr] = useState(false), [, tick] = useState(0)
   const live = useLiveTrip(ref0, d), [tripOffline, setTripOffline] = useState(0)
-  const gs = live.gps?.status, gpsOn = !!live.vehicle && ['live', 'delayed', 'stale'].includes(gs)
+  const cancelled = !!(live.cancelled || d?.l.cancelled)
+  const age = live.vehicle ? Math.max(0, Date.now() / 1000 - live.vehicle.ts) : 0
+  const gs = cancelled || age > TH.STALE ? 'none' : age > TH.DELAYED ? 'stale' : age > TH.FRESH && live.gps?.status === 'live' ? 'delayed' : live.gps?.status
+  const gpsOn = !!live.vehicle && ['live', 'delayed', 'stale'].includes(gs)
+  const currentFeed = Date.now() - live.updated <= TH.FEED_STALE * 1000
+  const loadingTrip = useRef(false)
   useEffect(() => { setTripLive(gs === 'live'); return () => setTripLive(false) }, [gs])
   const mkRef = useRef(null), vn = useRef(null), anim = useRef({ raf: 0, s: null })
   const col = '#' + lineColor(ref0.color, ref0.mode), cat = modeCat(ref0.mode)
   const load = useCallback(async () => {
+    if (document.hidden || loadingTrip.current) return
+    loadingTrip.current = true
     try {
-      const r = await get('/api/v5/trip', { tripId: ref0.tripId }, { ttl: 4 })
+      const r = await get('/api/v5/trip', { tripId: ref0.tripId }, { ttl: 10 })
       const l = r.legs.find((x) => x.mode !== 'WALK') || r.legs[0]
       const stops = [l.from, ...(l.intermediateStops || []), l.to], g = l.legGeometry
-      const pts = g?.points ? decode(g.points, g.precision || 6) : stops.map((s) => [s.lat, s.lon])
+      const pts = g?.points && g.points.length >= 4 ? decode(g.points, g.precision || 6) : stops.map((s) => [s.lat, s.lon])
+      if (pts.length < 2) throw new Error('Trip geometry unavailable')
       setD({ l, stops, pts }); setErr(false); setTripOffline(0)
       sv('cache.trip.' + ref0.tripId, { t: Date.now(), d: { l, stops, pts } }); const ix = ld('cache.trips', []).filter((k) => k !== ref0.tripId); ix.unshift(ref0.tripId); ix.slice(8).forEach((k) => { try { localStorage.removeItem('cache.trip.' + k) } catch {} }); sv('cache.trips', ix.slice(0, 8))
     } catch { const c = cacheGet('cache.trip.' + ref0.tripId); if (c) { setD((x) => x || c.d); setErr(false); setTripOffline(c.t) } else setErr(true) }
+    finally { loadingTrip.current = false }
   }, [ref0.tripId])
-  useEffect(() => { load(); const a = setInterval(load, 5000), b = setInterval(() => tick((n) => n + 1), 1000); return () => { clearInterval(a); clearInterval(b) } }, [load])
+  useEffect(() => {
+    load()
+    const a = setInterval(load, CFG.REFRESH * 1000), b = setInterval(() => { if (!document.hidden) tick(n => n + 1) }, 1000)
+    document.addEventListener('visibilitychange', load)
+    return () => { clearInterval(a); clearInterval(b); document.removeEventListener('visibilitychange', load) }
+  }, [load])
 
   const T = (s) => +new Date(s.departure || s.arrival || s.scheduledDeparture || s.scheduledArrival)
   const now = Date.now()
-  const timeNext = d ? (() => { const i = d.stops.findIndex((s) => T(s) > now); return i < 0 ? d.stops.length : i })() : 0
   // official (GTFS) stop index <-> Transitous stop index
   const toT = useMemo(() => {
     if (!live.model || !d) return null
     const S = live.model.stops, A = d.stops
-    if (S.length === A.length) return S.map((_, i) => i)
+    if (S.length === A.length && S.every((s, i) => hav([s.lat, s.lon], [A[i].lat, A[i].lon]) < 150)) return S.map((_, i) => i)
     let from = 0
-    return S.map((s) => { let b = -1, bd = 150; for (let k = from; k < A.length; k++) { const dd = hav([s.lat, s.lon], [A[k].lat, A[k].lon]); if (dd < bd) { bd = dd; b = k } } if (b >= 0) from = b; return b })
+    return S.map((s) => { let b = -1, bd = 150; for (let k = from; k < A.length; k++) { const dd = hav([s.lat, s.lon], [A[k].lat, A[k].lon]); if (dd < bd) { bd = dd; b = k } } if (b >= 0) from = b + 1; return b })
   }, [live.model, d])
-  const gpsNext = gpsOn && live.nextIdx != null && toT ? toT[live.nextIdx] : -1
-  const nextIdx = gpsNext >= 0 ? gpsNext : timeNext
-  const etaFor = (k) => { if (!toT || !live.etas) return null; const si = toT.indexOf(k); return si >= 0 ? live.etas[si] : null }
+  const gpsNext = gpsOn && gs !== 'stale' && live.nextIdx != null && toT ? toT[live.nextIdx] : -1
+  const etaFor = k => {
+    if (!currentFeed || !toT || !live.etas) return null
+    const si = toT.indexOf(k)
+    return si >= 0 ? live.etas[si] : null
+  }
+  const timeNext = d?.stops.findIndex((s, k) => {
+    const eta = etaFor(k)
+    return !s.cancelled && !eta?.skipped && (eta?.src?.startsWith('realtime') ? eta.time : T(s)) >= now
+  })
+  let nextIdx = cancelled ? -1 : gpsNext >= 0 ? gpsNext : timeNext >= 0 ? timeNext : d?.stops.length
+  while (d && nextIdx >= 0 && nextIdx < d.stops.length && (d.stops[nextIdx].cancelled || etaFor(nextIdx)?.skipped)) nextIdx++
 
   // map: route line + stop dots
   useEffect(() => {
-    const m = map.current; if (!d) return
+    const m = map.current; if (!d || !m) return
     showRoute(m, [{ type: 'Feature', properties: { color: col }, geometry: { type: 'LineString', coordinates: d.pts.map(([a, b]) => [b, a]) } }], true)
     const dots = d.stops.map((s) => { const n = el('mk-dot', '<i></i>'); n.style.setProperty('--c', col); n.title = nice(s.name); return marker(m, n, s.lat, s.lon) })
     fitPts(m, d.pts, pad())
@@ -622,7 +699,7 @@ function TripView({ ref0, pop, map, pad, setTripLive, estPos }) {
   const estLine = useMemo(() => (d ? makeLine(d.pts) : null), [d])
   const estDist = useMemo(() => (d && estLine ? stopDistances(estLine, d.stops.map((x) => [x.lat, x.lon])) : null), [d, estLine])
   const est = (() => {
-    if (!estPos || gpsOn || !d || !estLine || live.cancelled) return null
+    if (!estPos || gpsOn || !d || !estLine || cancelled) return null
     const A = (x) => +new Date(x.arrival || x.departure || x.scheduledArrival || x.scheduledDeparture), D = (x) => +new Date(x.departure || x.arrival || x.scheduledDeparture || x.scheduledArrival)
     for (let i = 1; i < d.stops.length; i++) {
       const a = A(d.stops[i]), dp = D(d.stops[i - 1])
@@ -636,10 +713,12 @@ function TripView({ ref0, pop, map, pad, setTripLive, estPos }) {
   useEffect(() => {
     const m = map.current, A = anim.current
     cancelAnimationFrame(A.raf)
-    if (!v || !model) { mkRef.current?.remove(); mkRef.current = null; vn.current = null; A.s = null; return }
+    if (!m || !v || !model) { mkRef.current?.remove(); mkRef.current = null; vn.current = null; A.s = null; return }
     const place = (s) => pointAt(model.line, s), raw = v.offRoute
     if (!mkRef.current) {
       vn.current = vehEl(lineName(ref0.name), lineColor(ref0.color, ref0.mode), gs === 'live' && !v.estimated)
+      vn.current.el.classList.toggle('est', !!v.estimated)
+      vn.current.el.classList.toggle('stale', gs !== 'live')
       const p = raw ? { lat: v.lat, lon: v.lon, bearing: v.bearing ?? 0 } : place(v.s)
       mkRef.current = marker(m, vn.current.el, p.lat, p.lon); vn.current.rot(p.bearing); A.s = raw ? null : v.s; return
     }
@@ -656,15 +735,15 @@ function TripView({ ref0, pop, map, pad, setTripLive, estPos }) {
   if (err) return <><div className="head"><button className="back" onClick={pop}><I.back />{t('Back')}</button></div><div className="err"><b>{t("Couldn't load this trip.")}</b><button className="btn tonal" onClick={load}>{t('Retry')}</button></div></>
   const l = d?.l
   const ago = (a) => (a < 90 ? t('{n}s ago', { n: Math.round(a) }) : t('{n} min ago', { n: Math.round(a / 60) }))
-  const gpsTag = !live.configured ? null
-    : gs === 'live' ? <span className="tag live"><i />{t('LIVE GPS')} · {ago(live.gps.age)}</span>
-    : gs === 'delayed' ? <span className="tag warn">{t('GPS DELAYED')} · {ago(live.gps.age)}</span>
-    : gs === 'stale' ? <span className="tag warn">{t('GPS SIGNAL LOST')} · {ago(live.gps.age)}</span>
+  const gpsTag = !live.configured || cancelled ? null
+    : gs === 'live' ? <span className="tag live"><i />{t('LIVE GPS')} · {ago(age)}</span>
+    : gs === 'delayed' ? <span className="tag warn">{t('GPS DELAYED')} · {ago(age)}</span>
+    : gs === 'stale' ? <span className="tag warn">{t('GPS SIGNAL LOST')} · {ago(age)}</span>
     : live.phase === 'polling' || live.phase === 'nomatch' || live.phase === 'static-error' ? <span className="tag sched">{t('NO LIVE GPS')}</span> : null
-  const rtEta = live.etaSrc === 'realtime' || !!l?.realTime
-  const estTag = est ? <span className="tag est">{t('ESTIMATED POSITION')}</span> : null
-  const etaTag = live.cancelled ? <span className="tag cx">{t('CANCELLED')}</span> : rtEta ? <span className="tag rt">{t('REAL-TIME ETA')}</span> : <span className="tag sched">{t('SCHEDULED')}</span>
-  const issue = live.phase === 'static-error' ? t('Live GPS needs the GoItalia data files, which were not found.')
+  const rtEta = (currentFeed && live.etaSrc === 'realtime') || (!tripOffline && !!l?.realTime)
+  const estTag = est && map.current ? <span className="tag est">{t('ESTIMATED POSITION')}</span> : null
+  const etaTag = cancelled ? <span className="tag cx">{t('CANCELLED')}</span> : rtEta ? <span className="tag rt">{t('REAL-TIME ETA')}</span> : <span className="tag sched">{t('SCHEDULED')}</span>
+  const issue = cancelled ? null : live.phase === 'static-error' ? t('Live GPS needs the GoItalia data files, which were not found.')
     : live.phase === 'nomatch' ? t("This bus couldn't be matched to the official timetable, so there is no GPS for it.")
     : live.feed && !live.feed.vOk ? (live.feed.reason === 'blocked' ? t('The official GPS feed cannot be read directly from the browser. The GoItalia live service must be set up for live GPS.') : t('The live GPS service is unreachable. Showing timetable and real-time ETA only.'))
     : gs === 'invalid' ? t('The GPS data for this bus looks invalid and is ignored.')
@@ -685,14 +764,15 @@ function TripView({ ref0, pop, map, pad, setTripLive, estPos }) {
         <div className="tl stagger">{d.stops.map((s, k) => {
           const e = etaFor(k), off = e && e.src !== 'scheduled' && !e.skipped ? new Date(e.time).toISOString() : null
           const tm = off || (s.arrival && k ? s.arrival : s.departure || s.arrival), sch = k ? s.scheduledArrival || s.scheduledDeparture : s.scheduledDeparture || s.scheduledArrival
-          const rtk = !!off || !!l.realTime
+          const rtk = !!off || (!tripOffline && !!l.realTime)
           const shifted = rtk && tm && sch && Math.abs(new Date(tm) - new Date(sch)) >= 60000, passed = k < nextIdx, isNext = k === nextIdx, last = k === d.stops.length - 1
-          const tone = passed ? '' : timeTone({ sched: sch, actual: tm, rt: rtk, cancelled: s.cancelled || live.cancelled, now: gs === 'live' || (rtk && !live.cancelled && new Date(d.stops[0].departure || d.stops[0].scheduledDeparture) <= Date.now()) })
+          const active = isNext && (gs === 'live' || (rtk && T(d.stops[0]) <= now) || minutesUntil(tm) === 0)
+          const tone = passed ? '' : timeTone({ sched: sch, actual: tm, rt: rtk, cancelled: s.cancelled || cancelled || e?.skipped, now: active })
           return (
             <div key={k} className={'tl-row' + (passed ? ' passed' : '')} style={{ '--i': Math.min(k, 12) }}>
               <div className="tl-time">{shifted ? <><span className={'tx ' + tone}><i>{t('est')}</i> {fmtTime(tm)}</span><span className="old"><i>{t('sched')}</i> <s>{fmtTime(sch)}</s></span></> : tm ? <span className={'tx ' + tone}>{fmtTime(tm)}</span> : ''}</div>
               <div className={'tl-rail' + (k === 0 ? ' first' : '') + (last ? ' last' : '')} style={{ '--c': col }}>
-                {isNext && gpsOn && nextIdx > 0 && !last && <span className="busmark" style={{ '--c': col }}><Glyph k={cat} /></span>}<span className={'node' + (isNext ? ' nextnode' : '')} />
+                {isNext && gpsOn && gs !== 'stale' && nextIdx > 0 && !last && <span className="busmark" style={{ '--c': col }}><Glyph k={cat} /></span>}<span className={'node' + (isNext ? ' nextnode' : '')} />
               </div>
               <div className="tl-body"><div className="stn" style={{ fontWeight: isNext || last ? 800 : 600 }}>{nice(s.name)}{last && <span className="destflag">{t('Destination')}</span>}{e?.skipped && <span className="destflag">{t('Skipped')}</span>}</div>
                 {(s.track || isNext) && <div className="info">{s.track && <span className="plat">{t('Platform')} {s.track}</span>}{isNext && <span className={'small ' + (tone ? 'tx ' + tone : 'muted')}>{minutesUntil(tm) <= 0 ? t('Arriving') : t('in {m} min', { m: minutesUntil(tm) })} · {rtk ? t('real-time') : t('scheduled')}</span>}{isNext && <Delay sched={sch} actual={tm} rt={rtk} cancelled={s.cancelled} />}</div>}
@@ -706,7 +786,7 @@ function TripView({ ref0, pop, map, pad, setTripLive, estPos }) {
 }
 
 function LiveStatus({ pop }) {
-  const [r, setR] = useState(null), [busy, setBusy] = useState(false), [, tick] = useState(0)
+  const [r, setR] = useState(null), [busy, setBusy] = useState(false)
   const hist = useRef([])
   const run = async () => {
     setBusy(true)
@@ -716,8 +796,9 @@ function LiveStatus({ pop }) {
     const ages = v.ok ? v.feed.entities.filter((e) => e.vehicle?.ts).map((e) => now - e.vehicle.ts).sort((a, b) => a - b) : []
     let idx = null; try { idx = await stat.index() } catch { /* not deployed */ }
     const gaps = hist.current.slice(1).map((x, i) => x - hist.current[i])
-    setR({ v, u, now, count: v.ok ? v.feed.entities.length : 0, fresh: ages.filter((a) => a <= TH.FRESH).length, median: ages.length ? ages[Math.floor(ages.length / 2)] : null, newest: ages[0] ?? null, idx, gaps }); setBusy(false); tick((n) => n + 1)
+    setR({ v, u, now, count: v.ok ? v.feed.entities.length : 0, fresh: ages.filter((a) => a >= -TH.FUTURE && a <= TH.FRESH).length, median: ages.length ? ages[Math.floor(ages.length / 2)] : null, newest: ages[0] ?? null, idx, gaps }); setBusy(false)
   }
+  const since = result => result.feedTs ? t('feed updated {n}s ago', { n: Math.max(0, r.now - result.feedTs) }) : t('Unknown')
   const Row = ({ k, v, ok }) => <div className="dep line static"><div className="hd">{k}<small>{v}</small></div><span className={'dot ' + (ok === true ? 'good' : ok === false ? 'bad' : '')} /></div>
   return (
     <>
@@ -725,12 +806,12 @@ function LiveStatus({ pop }) {
       <h1 className="title">{t('Live data status')}</h1>
       <p className="muted small">{t('Checks the official Roma Mobilità feeds through the GoItalia live service.')}</p>
       <div className="card">
-        <Row k={t('Live service')} v={rt.mode === 'proxy' ? t('Configured') : diag.blocked ? t('Not set up: the official feed blocks the browser (CORS). Deploy the Worker.') : t('Not set up (trying the official feed directly)')} ok={rt.mode === 'proxy' ? true : diag.blocked ? false : undefined} />
-        <Row k={t('Timetable data (GTFS)')} v={r ? (r.idx ? `${r.idx.counts.routes} ${t('routes')} · ${r.idx.generated.slice(0, 10)}` : t('Not found (run the GitHub Action)')) : '—'} ok={r ? !!r.idx : undefined} />
+        <Row k={t('Live service')} v={rt.mode === 'proxy' ? t('Configured') : diag.blocked ? t('Not set up: the official feed blocks the browser (CORS). Deploy the Worker.') : t('Not set up (trying the official feed directly)')} ok={r ? freshFeed(r.v) && freshFeed(r.u) : undefined} />
+        <Row k={t('Timetable data (GTFS)')} v={r ? (r.idx ? `${r.idx.counts.routes} ${t('routes')} · ${(r.idx.modified || r.idx.generated).slice(0, 10)}` : t('Not found (run the GitHub Action)')) : '—'} ok={r ? !!r.idx : undefined} />
         {r && <>
-          <Row k={t('Vehicle positions feed')} v={r.v.ok ? `${r.count} ${t('vehicles')} · ${t('feed updated {n}s ago', { n: r.now - r.v.feedTs })}${r.v.stale ? ` · ${t('stale copy')}` : ''}` : `${t('Unreachable')}: ${r.v.reason}`} ok={r.v.ok && r.now - r.v.feedTs < TH.FEED_STALE} />
-          <Row k={t('GPS freshness')} v={r.median != null ? `${r.fresh}/${r.count} ${t('fresh')} · ${t('median fix age {n}s', { n: r.median })} · ${t('newest {n}s', { n: r.newest })}` : '—'} ok={r.median != null ? r.median <= TH.DELAYED : undefined} />
-          <Row k={t('Trip updates feed')} v={r.u.ok ? t('feed updated {n}s ago', { n: r.now - r.u.feedTs }) : `${t('Unreachable')}: ${r.u.reason}`} ok={r.u.ok && r.now - r.u.feedTs < TH.FEED_STALE} />
+          <Row k={t('Vehicle positions feed')} v={r.v.ok ? `${r.count} ${t('vehicles')} · ${since(r.v)}${r.v.stale ? ` · ${t('stale copy')}` : ''}` : `${t('Unreachable')}: ${r.v.reason}`} ok={freshFeed(r.v)} />
+          <Row k={t('GPS freshness')} v={r.median != null ? `${r.fresh}/${r.count} ${t('fresh')} · ${t('median fix age {n}s', { n: r.median })} · ${t('newest {n}s', { n: r.newest })}` : '—'} ok={r.median != null ? freshFeed(r.v) && r.median >= -TH.FUTURE && r.median <= TH.DELAYED : undefined} />
+          <Row k={t('Trip updates feed')} v={r.u.ok ? since(r.u) : `${t('Unreachable')}: ${r.u.reason}`} ok={freshFeed(r.u)} />
           <Row k={t('Observed update interval')} v={r.gaps.length ? `${Math.round(r.gaps.reduce((a, b) => a + b, 0) / r.gaps.length)} s (${r.gaps.length + 1} ${t('samples')})` : t('Run the check a few times, 30 s apart')} />
         </>}
         <Row k={t('Last bus matched')} v={diag.trip ? `${diag.trip} (${diag.matched})` : '—'} />
@@ -756,11 +837,11 @@ function Lines({ push, nearby, alerts, openTrip }) {
       {mode === 'lines' ? (<>
         <Modes cats={new Set(items.map((l) => l.cat))} value={cat} onChange={setCat} />
         <p className="small muted">{t('Lines serving stops near you.')}</p>
-        {!items.length && <Skel n={4} />}
+        {nearby.loading && !items.length && <Skel n={4} />}
         <div className="card stagger">{shown.map((l, i) => (
           <button key={l.name + l.cat} className="dep line" style={{ '--i': Math.min(i, 14) }} disabled={!l.tripId} onClick={() => openTrip({ tripId: l.tripId, routeShortName: l.name, routeColor: l.color, mode: l.mode, routeType: l.routeType, routeLongName: l.routeLongName })}>
             <Chip name={l.name} color={l.color} mode={l.mode} src={l} /><div className="hd">{l.head || t(l.cat[0].toUpperCase() + l.cat.slice(1))}<small>{l.at || t('Live on the map')}</small></div><I.chev />
-          </button>))}{items.length > 0 && !shown.length && <p className="muted pad">{t('No lines match your search.')}</p>}</div>
+          </button>))}{!nearby.loading && !shown.length && <p className="muted pad">{t('No lines match your search.')}</p>}</div>
       </>) : alerts.length ? alerts.map((a, i) => <div key={i} className="card alert"><b>{a.headerText}</b>{a.descriptionText && <p>{a.descriptionText.slice(0, 280)}</p>}</div>) : <p className="muted">{t('No service alerts reported right now.')}</p>}
     </>
   )
@@ -775,7 +856,7 @@ function Tickets({ me, nearby, map }) {
       <h1 className="title">{t('Tickets')}</h1>
       <p className="muted">{t('Buy tickets from the official operators. Prices and rules change, so always check there.')}</p>
       <h2>{t('City')}</h2>
-      <div className="chips">{CITIES.map((x) => <button key={x.n} className="chp" aria-pressed={sel === x.n} onClick={() => { setSel(x.n); map.current.flyTo({ center: [x.lon, x.lat], zoom: 12.5 }) }}>{t(x.n)}</button>)}</div>
+      <div className="chips">{CITIES.map((x) => <button key={x.n} className="chp" aria-pressed={sel === x.n} onClick={() => { setSel(x.n); map.current?.flyTo({ center: [x.lon, x.lat], zoom: 12.5 }) }}>{t(x.n)}</button>)}</div>
       <div className="card stagger">{[...c.ops, ...rail.filter((r) => !c.ops.some((o) => o[0] === r[0]))].map(([n, u], i) => (
         <a key={n} className="dep line" style={{ '--i': i }} href={u} target="_blank" rel="noreferrer"><span className="sq"><I.ticket /></span><div className="hd">{n}<small>{t('Official site')}</small></div><I.ext /></a>))}</div>
     </>
@@ -808,7 +889,7 @@ function Auth({ mode, user, setUser, pop, push, onSignedIn }) {
     } catch (er) { setMsg(er.message) }
     setBusy(false)
   }
-  const title = mode === 'profile' ? t('Edit profile') : mode === 'signup' ? t('Create account') : t('Sign in')
+  const title = mode === 'profile' ? t('Edit profile') : !SB ? t('Create profile') : mode === 'signup' ? t('Create account') : t('Sign in')
   return (
     <>
       <div className="head"><button className="back" onClick={pop}><I.back />{t('Back')}</button></div>
@@ -816,7 +897,7 @@ function Auth({ mode, user, setUser, pop, push, onSignedIn }) {
       {!SB && mode !== 'profile' && <p className="muted small">{t('Cloud sign-in is not configured on this site yet, so your profile is saved on this device only.')}</p>}
       <form className="form" onSubmit={submit}>
         {(mode !== 'signin' || (!SB)) && <label><span>{t('Name')}</span><input value={f.name} onChange={up('name')} autoComplete="name" /></label>}
-        {(SB || mode === 'profile' || true) && <label><span>{t('Email')}{!SB && ` (${t('optional')})`}</span><input type="email" value={f.email} onChange={up('email')} autoComplete="email" required={!!SB && mode !== 'profile'} /></label>}
+        <label><span>{t('Email')}{!SB && ` (${t('optional')})`}</span><input type="email" value={f.email} onChange={up('email')} autoComplete="email" required={!!SB && mode !== 'profile'} /></label>
         {SB && mode !== 'profile' && <label><span>{t('Password')}</span><input type="password" value={f.password} onChange={up('password')} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} required /></label>}
         {msg && <p className="error" role="alert">{msg}</p>}
         <button className="btn primary wide" disabled={busy}>{busy ? '…' : mode === 'profile' ? t('Save') : !SB ? t('Create profile') : title}</button>
@@ -828,7 +909,14 @@ function Auth({ mode, user, setUser, pop, push, onSignedIn }) {
 
 function More({ lang, setL, theme, setTheme, pref, setPref, favs, setFavs, favStops, setFavStops, estPos, setEstPos, push, user, signOut, say }) {
   const share = async () => { const d = { title: 'GoItalia', url: location.href.split('#')[0] }; try { navigator.share ? await navigator.share(d) : (await navigator.clipboard.writeText(d.url), say(t('Link copied'))) } catch {} }
-  const clearAll = () => { if (confirm(t('Delete all saved data on this device?'))) { try { localStorage.clear() } catch {} location.reload() } }
+  const clearAll = () => {
+    if (!confirm(t('Delete all saved data on this device?'))) return
+    try {
+      const keys = ['user', 'favs', 'favStops', 'pref', 'onboarded', 'useLocation', 'lang', 'theme', 'estPos', 'cache.nearby', 'cache.trips']
+      Object.keys(localStorage).forEach(k => { if (keys.includes(k) || /^cache\.(stop|trip)\./.test(k)) localStorage.removeItem(k) })
+    } catch {}
+    location.reload()
+  }
   return (
     <>
       <h1 className="title">{t('More')}</h1>
@@ -836,8 +924,8 @@ function More({ lang, setL, theme, setTheme, pref, setPref, favs, setFavs, favSt
         <div className="pcard"><span className="avatar">{initials(user.name)}</span><div className="pc-t"><b>{user.name}</b><small>{user.email || (user.local ? t('Profile on this device') : '')}</small></div>
           <button className="link" onClick={() => push({ t: 'profile' })}>{t('Edit')}</button></div>
       ) : (
-        <div className="pcard solo"><span className="avatar"><I.user /></span><div className="pc-t"><b>{t('Your profile')}</b><small>{t('Save places and settings, and sync them across devices.')}</small></div>
-          <div className="pc-btns"><button className="btn primary" onClick={() => push({ t: 'signin' })}>{t('Sign in')}</button><button className="btn tonal" onClick={() => push({ t: 'signup' })}>{t('Sign up')}</button></div></div>
+        <div className="pcard solo"><span className="avatar"><I.user /></span><div className="pc-t"><b>{t('Your profile')}</b><small>{t(SB ? 'Save places and settings, and sync them across devices.' : 'Profile on this device')}</small></div>
+          <div className="pc-btns">{SB && <button className="btn primary" onClick={() => push({ t: 'signin' })}>{t('Sign in')}</button>}<button className="btn tonal" onClick={() => push({ t: 'signup' })}>{t(SB ? 'Sign up' : 'Create profile')}</button></div></div>
       )}
       <h2>{t('Language')}</h2><Seg value={lang} onChange={setL} opts={[['en', 'English'], ['it', 'Italiano']]} />
       <h2>{t('Appearance')}</h2><Seg value={theme} onChange={setTheme} opts={[['system', t('System')], ['light', t('Light')], ['dark', t('Dark')], ['night', t('Night')]]} />
@@ -855,20 +943,33 @@ function More({ lang, setL, theme, setTheme, pref, setPref, favs, setFavs, favSt
       <h2>{t('App')}</h2>
       <div className="card">
         <button className="dep line" onClick={share}><div className="hd">{t('Share the app')}</div><I.chev /></button>
-        {contact.includes('@') && <a className="dep line" href={`mailto:${contact}?subject=GoItalia%20feedback`}><div className="hd">{t('Send feedback')}</div><I.chev /></a>}
+        {contact.includes('@') && !contact.endsWith('@example.com') && <a className="dep line" href={`mailto:${contact}?subject=GoItalia%20feedback`}><div className="hd">{t('Send feedback')}</div><I.chev /></a>}
         <button className="dep line" onClick={() => push({ t: 'livestatus' })}><div className="hd">{t('Live data status')}<small>{t('Official feeds, GPS freshness and update interval')}</small></div><I.chev /></button>
         <button className="dep line" onClick={clearAll}><div className="hd">{t('Delete saved data')}<small>{t('Favourites, places, settings and profile on this device')}</small></div><I.chev /></button>
         {user && <button className="dep line" onClick={signOut}><div className="hd">{t('Sign out')}</div><I.chev /></button>}
       </div>
+      <p className="copy sources"><a href="https://transitous.org/sources/" target="_blank" rel="noreferrer">Transitous</a> · <a href="https://romamobilita.it/sistemi-e-tecnologie/open-data/" target="_blank" rel="noreferrer">Roma Mobilità</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a><br /><a href="https://github.com/infoadnan/goitalia" target="_blank" rel="noreferrer">GoItalia · GitHub</a></p>
       <p className="copy">Copyright by ITGo</p>
     </>
   )
 }
 
-function Plan({ plan, setPlan, me, favs, pref, push, pop, map, pad, setAlerts, pickFav, setFavs }) {
+function Plan({ findMe, plan, setPlan, me, favs, pref, push, pop, map, pad, setAlerts, pickFav, setFavs }) {
   const [field, setField] = useState(plan.to ? 'from' : 'to'), [q, setQ] = useState(''), [opts, setOpts] = useState([])
-  const set = (o) => setPlan((p) => ({ ...p, ...o }))
-  useEffect(() => { if (q.length < 2) { setOpts([]); return } const id = setTimeout(async () => { const c = map.current.getCenter(); try { setOpts((await get('/api/v1/geocode', { text: q, place: `${c.lat},${c.lng}`, language: 'it' }, { ttl: 120 })).slice(0, 6)) } catch { setOpts([]) } }, 280); return () => clearTimeout(id) }, [q])
+  const set = (o) => setPlan((p) => ({ ...p, ...(['from', 'to', 'value', 'mode'].some(k => k in o) ? { res: null, err: '' } : {}), ...o }))
+  useEffect(() => {
+    setOpts([])
+    if (q.trim().length < 2) return
+    let stale = false
+    const id = setTimeout(async () => {
+      const c = map.current?.getCenter() || { lat: CFG.CENTER[0], lng: CFG.CENTER[1] }
+      try {
+        const rows = await get('/api/v1/geocode', { text: q.trim(), place: `${c.lat},${c.lng}`, language: document.documentElement.lang }, { ttl: 120 })
+        if (!stale) setOpts(rows.slice(0, 6))
+      } catch { if (!stale) setOpts([]) }
+    }, 300)
+    return () => { stale = true; clearTimeout(id) }
+  }, [q])
   const pick = (o) => {
     const p = { name: nice(o.name), lat: o.lat, lon: o.lon }
     if (pickFav) { setFavs({ ...favs, [pickFav]: p }); pop(); return }
@@ -901,13 +1002,13 @@ function Plan({ plan, setPlan, me, favs, pref, push, pop, map, pad, setAlerts, p
         </div>
         <div className="searchbox"><I.search /><input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={field === 'from' ? t('Search a starting point') : t('Search address or stop')} /></div>
       </>)}
-      {field === 'from' && !pickFav && <button className="opt" onClick={() => set({ from: null })}><I.locate /><b>{t('My location')}</b></button>}
+      {field === 'from' && !pickFav && <button className="opt" onClick={() => { set({ from: null }); if (!me) findMe() }}><I.locate /><b>{t('My location')}</b></button>}
       {!q && !pickFav && ['home', 'work'].filter((k) => favs[k]).map((k) => <button key={k} className="opt" onClick={() => set({ [field]: favs[k] })}><I.star /><span><b>{t(k === 'home' ? 'Home' : 'Work')}</b><small>{nice(favs[k].name)}</small></span></button>)}
       <div className="stagger">{opts.map((o, i) => <button key={i} className="opt" style={{ '--i': i }} onClick={() => pick(o)}>{(I[o.type === 'STOP' ? 'bus' : 'loc'])()}<span><b>{nice(o.name)}</b><small>{o.type === 'STOP' ? t('Stop') : o.type === 'ADDRESS' ? t('Address') : t('Place')}{o.areas?.[0]?.name ? ` · ${o.areas.find((a) => a.default)?.name || o.areas[0].name}` : ''}</small></span></button>)}</div>
       {!pickFav && (<>
         <Seg value={plan.mode} onChange={(v) => set({ mode: v })} opts={[['now', t('Leave now')], ['depart', t('Depart at')], ['arrive', t('Arrive by')]]} />
         {plan.mode !== 'now' && <input type="datetime-local" className="dt" value={plan.value} onChange={(e) => set({ value: e.target.value })} />}
-        <button className="btn primary wide" disabled={!from || !plan.to || plan.loading} onClick={run}>{plan.loading ? t('Searching…') : t('Find routes')}</button>
+        <button className="btn primary wide" disabled={!from || !plan.to || plan.loading || (plan.mode !== 'now' && !plan.value)} onClick={run}>{plan.loading ? t('Searching…') : t('Find routes')}</button>
         {plan.loading && <Skel n={3} />}
         {plan.err && <p className="error">{plan.err}</p>}
         <div className="stagger">{plan.res?.map((x, i) => (
@@ -925,7 +1026,7 @@ function Plan({ plan, setPlan, me, favs, pref, push, pop, map, pad, setAlerts, p
 function Detail({ plan, i, pop, map, pad }) {
   const it = plan.res?.[i]
   useEffect(() => {
-    const m = map.current; if (!it) return
+    const m = map.current; if (!it || !m) return
     const feats = [], pts = []
     it.legs.forEach((l) => { const g = l.legGeometry, p = g?.points ? decode(g.points, g.precision || 6) : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]]; pts.push(...p); feats.push({ type: 'Feature', properties: { walk: l.mode === 'WALK', color: '#' + lineColor(l.routeColor, l.mode) }, geometry: { type: 'LineString', coordinates: p.map(([a, b]) => [b, a]) } }) })
     showRoute(m, feats, true); fitPts(m, pts, pad())
@@ -941,7 +1042,8 @@ function Detail({ plan, i, pop, map, pad }) {
       <h1 className="title">{mins(it.duration)} {t('min')} <small className="muted">{fmtTime(it.startTime)} → {fmtTime(it.endTime)}</small></h1>
       <ol className="steps stagger">{it.legs.map((l, k) => {
         const walk = l.mode === 'WALK', c = '#' + lineColor(l.routeColor, l.mode)
-        const running = isRunning({ tripFrom: l.tripFrom, place: l.from }, l.realTime, l.cancelled), on = (at) => running && minutesUntil(at) >= -1
+        const start = tripStart({ ...l, place: l.from })
+        const on = (at) => minutesUntil(at) >= 0 && (minutesUntil(at) === 0 || (l.realTime && start <= Date.now() && +new Date(l.endTime) >= Date.now()))
         const from = timeTone({ sched: l.scheduledStartTime, actual: l.startTime, rt: l.realTime, cancelled: l.cancelled, now: on(l.startTime) }), to = timeTone({ sched: l.scheduledEndTime, actual: l.endTime, rt: l.realTime, cancelled: l.cancelled, now: on(l.endTime) })
         return walk ? (
           <li key={k} className="step" style={{ '--c': '#8E9B94', '--i': k }}><b><I.walk />{t('Walk')} {mins(dur(l))} {t('min')}</b><small>{Math.round(l.distance || 0)} m · {nice(l.to.name)}</small></li>

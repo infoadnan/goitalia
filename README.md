@@ -1,26 +1,38 @@
 # GoItalia
 
-Live public transport for Italy. Rome gets **official Roma Mobilità GPS + trip updates**; everything else keeps working through Transitous.
+[Open GoItalia](https://infoadnan.github.io/goitalia/) for Italian public transport directions and departure boards in English or Italian.
 
-## How the live part works
+## Local development
+
+Use Node.js 22 or 24, npm and the `zip` command for test fixtures.
+
+```sh
+npm ci
+npm test
+npm run dev
 ```
-Roma Mobilità GTFS-RT (.pb)  ->  Cloudflare Worker (backend/worker.js)  ->  GoItalia (GitHub Pages)
-  vehicle positions, trip updates     CORS + 8 s cache + filter by trip          decode, match to route, ETA
-Roma Mobilità static GTFS (.zip) ->  GitHub Action (scripts/build-gtfs.mjs) ->  /gtfs/*.json shards next to index.html
+
+The root `index.html` is the Vite entry point. Keep it in source control. The production build inlines the UI into `dist/index.html`. The Rome timetable lives alongside it in `dist/gtfs/`.
+
+```sh
+npm run build
+npm run build:gtfs
+npm run build:worker
 ```
-* GitHub Pages cannot run servers and the official files send no CORS headers, so a tiny proxy is required. It needs **no API key** (the feeds are public). It only proxies the two configured feed URLs.
-* Labels in the trip screen: **LIVE GPS** (official fix ≤ 60 s old), **GPS DELAYED / SIGNAL LOST** (older, marker dimmed), **NO LIVE GPS**, **REAL-TIME ETA** (official Trip Updates or the Transitous real-time flag), **SCHEDULED**.
-* Never faked: no GPS → no bus marker. Fixes with bad coordinates, future timestamps, jumps > ~100 km/h or going backwards are rejected; fixes > 120 m from the route are flagged and not used for the next stop.
 
-## Deploy
-**Minimum (real live GPS in ~5 minutes): the Worker + one line in index.html. No GitHub Action needed.**
-1. Cloudflare (free) -> Workers & Pages -> Create -> *Hello World* -> Edit code -> paste `worker.bundle.js` -> Deploy. Settings -> Variables: `ALLOWED_ORIGINS` = `https://YOUR-USER.github.io`.
-2. In `index.html` set `rtProxy: 'https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev'` (and `contact`). Upload `index.html` to GitHub as before.
-3. Without the Worker the app tries the official file directly; if Roma Mobilità does not allow browser access (CORS) it says so and shows a clearly labelled *ESTIMATED POSITION* (More -> Estimated position can switch it off).
+An existing schedule can also be compiled with `node scripts/build-gtfs.mjs --zip /path/to/rome_static_gtfs.zip --out dist/gtfs`. The default download checks Roma Mobilità and falls back to the Rome schedule published by Transitous. Archives with a Last-Modified date older than seven days are rejected. Route files include stop sequences and the Rome service calendar.
 
-**Optional, more precise (exact GTFS trip ids + official Trip Updates ETAs):** upload this whole folder (with `.github/workflows`) to the repo, Settings -> Pages -> Source: *GitHub Actions*. The Action runs the tests, builds the app, downloads the official static GTFS and deploys `gtfs/` next to `index.html` (refreshed nightly).
+## Deployment
 
-**Verify:** Actions -> *Check official ... feeds* -> Run workflow (reachability, CORS, feed age, GPS age, real update interval). In the app: More -> **Live data status** -> Run check.
+- GitHub Pages builds on pushes to `main` and nightly from `.github/workflows/pages.yml`. Use GitHub Actions as the Pages source. The workflow publishes `dist`. The timetable step is optional, so check the build log and `gtfs/index.json` even after a successful deployment.
+- Cloudflare Workers serves the feed proxy using `backend/wrangler.toml` and `backend/worker.js`. For a separate manual deployment, run `npx wrangler deploy --config backend/wrangler.toml` from the repository root. The root URL redirects to the app. `/health` checks the Worker process. Check `/rt/vehicles?all=1` and `/rt/trips?route=__none__` to verify access to both upstream feeds.
+- Configure allowed website origins in `ALLOWED_ORIGINS`. If the app moves, update the redirect and the `rtProxy` setting in `index.html`. Private feed keys belong in Worker secrets. Only use a public project URL and publishable client key for optional Supabase sync.
+- The app remains usable when a map, a live feed or the timetable download fails. Under More, open Live data status and choose Run check to see data availability and age. HTTP 502 with an upstream 403 means the provider declined the feed request. Check provider access before changing the frontend.
 
-## Tests
-`npm test` (26 tests): decoder verified against Google's official `gtfs-realtime-bindings`, server-side filter, worker (CORS, stale fallback, no open proxy), GTFS builder, route matching, next stop, ETA propagation, staleness, end to end.
+## Data and display
+
+[Transitous](https://transitous.org/sources/) provides journeys, stops and departures. [Roma Servizi per la Mobilità](https://romamobilita.it/sistemi-e-tecnologie/open-data/) provides Rome schedules, trip updates and vehicle positions. Map data includes [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Review [Transitous usage conditions](https://transitous.org/api/) before distribution or wider usage.
+
+A fresh matching position can show LIVE GPS. Delayed or stale signals are labelled. An optional grey marker estimates position using stop times. Occupancy is shown only when reported. Scheduled times, predictions and saved rows have separate labels. A green countdown indicates a running service or a departure due now. Amber and red show delays. A moon identifies a night bus.
+
+`npm run check:feeds -- 1` probes the upstream feeds from the local network. `npm test` exercises the Worker, GTFS builder, decoder, route matching, service dates, ETA propagation, stale responses, occupancy and time colours using local fixtures.

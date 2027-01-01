@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Verifies the OFFICIAL Roma Mobilità real-time feeds and measures how often they really update.
 //   node scripts/check-feeds.mjs [samples=6] [intervalSeconds=15]
-// Runs in GitHub Actions (check-feeds.yml). Prints reachability, CORS headers, size, entities, GPS fix age and observed update interval.
+// Run with npm run check:feeds. Prints reachability, CORS headers, size, entities, GPS fix age and observed update interval.
 import { decodeFeed } from '../src/live/pb.js'
 const FEEDS = { vehicles: 'https://romamobilita.it/sites/default/files/rome_rtgtfs_vehicle_positions_feed.pb', trips: 'https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb' }
 const N = +process.argv[2] || 6, GAP = +process.argv[3] || 15
@@ -13,6 +13,7 @@ for (let i = 0; i < N; i++) {
     try {
       const t0 = Date.now(), res = await fetch(url, { headers: { 'user-agent': 'GoItalia-feed-check' } })
       if (!res.ok) throw new Error('HTTP ' + res.status)
+      if (/text\/html/i.test(res.headers.get('content-type'))) throw new Error('provider returned an HTML page instead of a GTFS feed')
       const buf = new Uint8Array(await res.arrayBuffer()), f = decodeFeed(buf), now = Math.floor(Date.now() / 1000)
       const ages = f.entities.map((e) => e.vehicle?.ts && now - e.vehicle.ts).filter((x) => x != null)
       seen[kind].push(f.header.timestamp)

@@ -3,7 +3,6 @@ const IT = {
  "Address": "Indirizzo",
  "Alerts": "Avvisi",
  "All stops nearby": "Tutte le fermate vicine",
- "Allow location to see the stops and departures around you. It never leaves your device.": "Consenti la posizione per vedere fermate e partenze intorno a te. Non lascia mai il tuo dispositivo.",
  "Appearance": "Aspetto",
  "Arrive by": "Arriva entro",
  "Arriving": "In arrivo",
@@ -28,7 +27,6 @@ const IT = {
  "Favourites": "Preferiti",
  "Fewest changes": "Meno cambi",
  "Find routes": "Trova percorsi",
- "Free journey planner for Italy using open timetable and real-time data. Open-source and non-commercial. Your location stays on your device.": "Pianificatore gratuito per l’Italia con orari aperti e dati in tempo reale. Open-source e non commerciale. La tua posizione resta sul tuo dispositivo.",
  "From": "Da",
  "Get off at": "Scendi a",
  "Language": "Lingua",
@@ -80,7 +78,7 @@ const IT = {
  "Strike alert": "Sciopero",
  "Swap": "Inverti",
  "System": "Sistema",
- "Tap to set": "Tocca per impostare",
+ "Tap to set": "Imposta",
  "Tickets": "Biglietti",
  "Timetable position": "Posizione da orario",
  "To": "A",
@@ -226,7 +224,21 @@ const IT = {
  "Offline: showing saved data from {t}": "Offline: dati salvati alle {t}",
  "Still finding your location…": "Sto cercando la tua posizione…",
  "est": "stim.",
- "sched": "prog."
+ "sched": "prog.",
+ "Map unavailable. Timetables still work.": "Mappa non disponibile. Gli orari sono accessibili.",
+ "Location unavailable. Choose a stop on the map.": "Posizione non disponibile. Scegli una fermata sulla mappa.",
+ "Use your location to find nearby stops. Map and transit services receive the coordinates needed for your search.": "Usa la tua posizione per trovare le fermate vicine. I servizi di mappe e trasporto ricevono le coordinate necessarie per la ricerca.",
+ "Empty": "Vuoto",
+ "Many seats": "Molti posti liberi",
+ "Few seats": "Pochi posti liberi",
+ "Standing only": "Solo in piedi",
+ "Very crowded": "Molto affollato",
+ "Full": "Pieno",
+ "No boarding": "Salita non consentita",
+ "Starts at {time}": "Parte alle {time}",
+ "Then": "Poi",
+ "Saved": "Salvato",
+ "Unknown": "Sconosciuto"
 }
 let LANG = 'en'
 export const setLang = (l) => { LANG = l }

@@ -75,8 +75,12 @@ function slice(c, k) {
   return [...c.slice(0, i), [c[i - 1][0] + (c[i][0] - c[i - 1][0]) * f, c[i - 1][1] + (c[i][1] - c[i - 1][1]) * f]]
 }
 export function showRoute(m, features, animate = true) {
+  features = features.filter(f => f.geometry.coordinates.length >= 2)
   const my = ++token, src = m?.getSource('route')
-  if (!src) return
+  if (!src) {
+    m?.once('style.load', () => { if (my === token) showRoute(m, features, false) })
+    return
+  }
   setArrows(m, null)
   if (!animate || reduced() || !features.length) { src.setData(fc(features)); setArrows(m, features); return }
   const lens = features.map((f) => { const d = cum(f.geometry.coordinates); return d[d.length - 1] || 1 }), sum = lens.reduce((a, b) => a + b, 0), t0 = performance.now()
@@ -93,7 +97,7 @@ export function showRoute(m, features, animate = true) {
 export const clearRoute = (m) => { token++; m?.getSource('route')?.setData(EMPTY); setArrows(m, null) }
 
 export function fitPts(m, pts, pad) {
-  if (!pts.length) return
+  if (!m || !pts.length) return
   const b = new maplibregl.LngLatBounds()
   pts.forEach(([la, lo]) => b.extend([lo, la]))
   m.fitBounds(b, { padding: pad, maxZoom: 16, duration: reduced() ? 0 : 700 })

@@ -27,17 +27,19 @@ const MAX_LATERAL = 60, MAX_HEADING = 75, MAX_START_DIFF = 150, MAX_EXPECTED_ERR
 export function matchSpatial({ feed, model, nowS, today }) {
   if (!feed) return null
   const nowMs = nowS * 1000, exp = expectedDist(model, nowMs), first = model.stops[0]
+  if (exp == null) return null
   const firstSecs = hmsSecs(romeHms(first.sched))
   const cands = []
   for (const e of feed.entities) {
     const v = e.vehicle; if (!v?.pos) continue
     const q = gpsQuality(v, nowS, feed.header?.timestamp); if (!['live', 'delayed'].includes(q.status)) continue
+    if (model.route.id && v.trip?.routeId && model.route.id !== v.trip.routeId) continue
     if (v.trip?.startDate && today && v.trip.startDate !== today) continue
     const r = snap(model.line, [v.pos.lat, v.pos.lon], { heading: v.pos.bearing, speed: v.pos.speed })
     if (!r || r.lateral > MAX_LATERAL) continue
     if (v.pos.speed > 1.5 && v.pos.bearing != null) { const a = model.line.pts[Math.min(r.i, model.line.pts.length - 1)], b = model.line.pts[r.i - 1]; if (a && b && angDiff(Math.atan2((a[1] - b[1]) * Math.cos(a[0] * Math.PI / 180), a[0] - b[0]) * 180 / Math.PI + 360, v.pos.bearing + 360) > MAX_HEADING) continue }
     let startPenalty = 0, hasStart = false
-    if (v.trip?.startTime) { hasStart = true; const diff = Math.abs(hmsSecs(v.trip.startTime) - firstSecs); if (diff > MAX_START_DIFF) continue; startPenalty = diff / 10 }
+    if (v.trip?.startTime) { hasStart = true; const diff = Math.abs(hmsSecs(v.trip.startTime) % 86400 - firstSecs); if (diff > MAX_START_DIFF) continue; startPenalty = diff / 10 }
     const err = exp == null ? 0 : Math.abs(r.s - exp)
     if (exp != null && err > MAX_EXPECTED_ERR) continue
     cands.push({ entity: e, vehicle: v, hasStart, score: r.lateral + err / 20 + startPenalty, s: r.s })
@@ -45,6 +47,6 @@ export function matchSpatial({ feed, model, nowS, today }) {
   if (!cands.length) return null
   cands.sort((a, b) => a.score - b.score)
   const [best, second] = cands
-  if (!best.hasStart && second && second.score < best.score * 1.25 + 8) return null   // two similar candidates and no start time to tell them apart: do not guess
+  if (second && best.hasStart === second.hasStart && second.score < best.score * 1.25 + 8) return null   // two similar candidates and no start time to tell them apart: do not guess
   return { entity: best.entity, vehicle: best.vehicle, how: best.hasStart ? 'start' : 'position', score: best.score, candidates: cands.length }
 }

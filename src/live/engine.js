@@ -1,6 +1,6 @@
 // Live-trip analysis: validates GPS, matches it to the route, finds the next stop and builds ETAs from official Trip Updates.
 // Pure functions (no I/O, no clock): everything takes `now` so it is unit-testable. Times are epoch seconds unless noted.
-import { makeLine, snap, pointAt } from './geo.js'
+import { makeLine, snap } from './geo.js'
 import { decode } from '../util.js'
 
 export const TH = {
@@ -15,8 +15,9 @@ export const TH = {
 export const STATUS = { INCOMING_AT: 0, STOPPED_AT: 1, IN_TRANSIT_TO: 2 } // gtfs-realtime VehicleStopStatus
 
 /* ---------- time helpers ---------- */
+const romeClock = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Rome', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 function romeOffsetMin(utcMs) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Rome', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(utcMs).map((x) => [x.type, x.value]))
+  const p = Object.fromEntries(romeClock.formatToParts(utcMs).map((x) => [x.type, x.value]))
   return (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - utcMs) / 60000
 }
 // 00:00 Europe/Rome of a service date (YYYYMMDD), in ms. (GTFS counts from "noon minus 12 h"; identical except on the two DST nights.)
@@ -38,7 +39,7 @@ export function buildModel(shard, tripId) {
   if (!t) return null
   const pat = shard.patterns[t[0]], secs = [t[1]]
   for (let k = 2; k < t.length; k++) secs.push(secs[k - 2] + t[k])
-  const stops = pat.stops.map((id, i) => ({ id, name: shard.stops[id]?.[0] || id, lat: shard.stops[id]?.[1], lon: shard.stops[id]?.[2], dist: pat.dist[i], sec: secs[i] }))
+  const stops = pat.stops.map((id, i) => ({ id, seq: pat.seq?.[i], name: shard.stops[id]?.[0] || id, lat: shard.stops[id]?.[1], lon: shard.stops[id]?.[2], dist: pat.dist[i], sec: secs[i] }))
   const poly = shard.shapes[pat.shape]
   const shapeOk = !!poly
   const line = makeLine(shapeOk ? decode(poly, 5) : stops.map((s) => [s.lat, s.lon]))
@@ -71,30 +72,32 @@ export function buildEtas(model, tu, nowMs, startYmd) {
   const sched = model.stops.map((s) => mid + s.sec * 1000)
   const base = sched.map((t) => ({ time: t, src: 'scheduled' }))
   if (!tu) return { etas: base, cancelled: false, official: false, ymd }
-  if (tu.trip?.rel === 3) return { etas: base, cancelled: true, official: true, ymd }
+  if ([3, 7].includes(tu.trip?.rel)) return { etas: base, cancelled: true, official: true, ymd }
 
   const upd = new Map(); let ptr = 0
   for (const u of tu.stu || []) {
-    let j = -1
-    if (u.stopId) for (let k = ptr; k < n; k++) if (model.stops[k].id === u.stopId) { j = k; break }
+    let j = u.seq == null ? -1 : model.stops.findIndex((s, i) => i >= ptr && s.seq === u.seq)
+    if (j >= 0 && u.stopId && model.stops[j].id !== u.stopId) continue
+    if (j < 0 && u.stopId) for (let k = ptr; k < n; k++) if (model.stops[k].id === u.stopId) { j = k; break }
     if (j < 0) continue
-    ptr = j
+    ptr = j + 1
+    if (u.rel === 2) { upd.set(j, { reset: true }); continue }
     const ev = u.arrival?.time || u.arrival?.delay != null || u.departure?.time || u.departure?.delay != null ? (u.arrival && (u.arrival.time || u.arrival.delay != null) ? u.arrival : u.departure) : null
     if (u.rel === 1) { upd.set(j, { skipped: true }); continue }
     if (!ev) continue
     upd.set(j, { time: ev.time ? ev.time * 1000 : sched[j] + ev.delay * 1000 })
   }
-  let cur = null, any = false
+  let cur = tu.delay != null ? tu.delay * 1000 : null, any = false
   const etas = []
   for (let i = 0; i < n; i++) {
     const u = upd.get(i)
+    if (u?.reset) { cur = null; etas.push(base[i]); continue }
     if (u?.skipped) { etas.push({ time: cur != null ? sched[i] + cur : sched[i], src: 'skipped', skipped: true }); continue }
     if (u) { cur = u.time - sched[i]; any = true; etas.push({ time: u.time, src: 'realtime' }) }
-    else if (cur != null) etas.push({ time: sched[i] + cur, src: 'realtime-propagated' })
-    else if (tu.delay != null && !upd.size) { etas.push({ time: sched[i] + tu.delay * 1000, src: 'realtime-propagated' }); any = true }
+    else if (cur != null) { etas.push({ time: sched[i] + cur, src: 'realtime-propagated' }); any = true }
     else etas.push({ time: sched[i], src: 'scheduled' })
   }
-  for (let i = 1; i < n; i++) if (etas[i].time < etas[i - 1].time && !etas[i].skipped) etas[i] = { ...etas[i], time: etas[i - 1].time } // never go back in time
+  for (let i = 1; i < n; i++) if (etas[i].time < etas[i - 1].time && etas[i].src.startsWith('realtime')) etas[i] = { ...etas[i], time: etas[i - 1].time } // never go back in time
   return { etas, cancelled: false, official: any, ymd }
 }
 
@@ -105,7 +108,8 @@ export function analyse({ model, vehicle, tu, now, feedTs, prev }) {
   const q = gpsQuality(vehicle, now, feedTs)
   const out = { gps: q, vehicle: null, nextIdx: null, atStop: false, conflict: false, off: [], state: prev || null }
 
-  if (['live', 'delayed', 'stale'].includes(q.status)) {
+  if (prev && now - prev.ts > TH.STALE) prev = out.state = null
+  if (['live', 'delayed', 'stale'].includes(q.status) && model.line.pts.length >= 2) {
     const v = vehicle, p = [v.pos.lat, v.pos.lon], ts = v.ts || feedTs
     const dt = prev ? Math.max(1, ts - prev.ts) : 0
     const win = prev ? { from: Math.max(0, prev.s - 60), to: prev.s + Math.max(400, (v.pos.speed || 8) * (dt + 10) * 1.6 + 200) } : {}
@@ -113,17 +117,19 @@ export function analyse({ model, vehicle, tu, now, feedTs, prev }) {
     if (!r || r.lateral > TH.OFF_ROUTE) r = snap(model.line, p, { heading: v.pos.bearing, speed: v.pos.speed }) || r
     let sample = { lat: p[0], lon: p[1], bearing: v.pos.bearing, speed: v.pos.speed, ts, s: r.s, lateral: r.lateral, offRoute: r.lateral > TH.OFF_ROUTE }
     if (prev && sample.ts === prev.ts) sample = prev                                   // same fix as before
-    else if (prev && !sample.offRoute) {
+    else if (prev && !prev.offRoute && !sample.offRoute) {
       const jump = (sample.s - prev.s) / dt
-      if (sample.s < prev.s - 80 || jump > TH.MAX_SPEED) { out.off.push('outlier'); sample = { ...prev, rejected: true } }   // GPS jitter / teleport: keep last good
+      if (ts < prev.ts || sample.s < prev.s - 80 || jump > TH.MAX_SPEED) { out.off.push('outlier'); sample = { ...prev, rejected: true } }   // GPS jitter / teleport: keep last good
     }
-    out.vehicle = sample; out.state = sample
+    if (sample.rejected) out.gps = gpsQuality({ pos: sample, ts: sample.ts }, now)
+    out.vehicle = sample; out.state = sample.offRoute ? prev : sample
   }
 
   const v = out.vehicle
-  const geo = v && !v.offRoute ? (() => { const i = model.stops.findIndex((s) => s.dist > v.s + 15); return i < 0 ? model.stops.length - 1 : i })() : null
+  const usable = v && !v.offRoute && ['live', 'delayed'].includes(out.gps.status)
+  const geo = usable ? (() => { const i = model.stops.findIndex((s) => s.dist > v.s + 15); return i < 0 ? model.stops.length - 1 : i })() : null
   let official = null
-  if (!model.spatial && vehicle?.stopId && ['live', 'delayed', 'stale'].includes(q.status)) {
+  if (usable && !v.rejected && !model.spatial && vehicle?.stopId) {
     let best = -1, bd = Infinity
     model.stops.forEach((s, i) => { if (s.id === vehicle.stopId) { const d = geo == null ? i : Math.abs(i - geo); if (d < bd) { bd = d; best = i } } })
     if (best >= 0) official = { idx: best, stopped: vehicle.status === STATUS.STOPPED_AT }
@@ -133,7 +139,7 @@ export function analyse({ model, vehicle, tu, now, feedTs, prev }) {
   else if (geo != null) { out.nextIdx = geo; out.atStop = model.stops.some((s) => Math.abs(s.dist - v.s) <= 15 && (v.speed ?? 0) < 1) }
 
   if (model.spatial) { out.etas = null; out.etaSrc = null; return out }          // ETAs then come from the Transitous stop times
-  const e = buildEtas(model, tu, nowMs)
+  const e = buildEtas(model, tu, nowMs, model.day)
   out.etas = e.etas; out.etaSrc = e.cancelled ? 'cancelled' : e.official ? 'realtime' : 'scheduled'; out.cancelled = e.cancelled; out.ymd = e.ymd
   return out
 }

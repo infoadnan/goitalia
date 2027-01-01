@@ -4,6 +4,7 @@ const td = new TextDecoder()
 function varint(b, i) {
   let p = i, bytes = 0
   while (b[p + bytes] & 0x80) { bytes++; if (bytes > 9) throw new Error('bad varint') }
+  if (p + bytes >= b.length) throw new Error('truncated varint')
   bytes++
   if (bytes <= 7) { let r = 0, mul = 1; for (let k = 0; k < bytes; k++) { r += (b[p + k] & 0x7f) * mul; mul *= 128 } return [r, p + bytes] }
   let v = 0n
@@ -17,9 +18,9 @@ export function* fields(b, s = 0, e = b.length) {
     const [tag, j] = varint(b, i); i = j
     const f = tag >>> 3, w = tag & 7
     if (w === 0) { const [v, k] = varint(b, i); i = k; yield [f, w, v] }
-    else if (w === 2) { const [l, k] = varint(b, i); i = k; if (i + l > e) throw new Error('truncated'); yield [f, w, b.subarray(i, i + l)]; i += l }
-    else if (w === 5) { yield [f, w, b.subarray(i, i + 4)]; i += 4 }
-    else if (w === 1) { yield [f, w, b.subarray(i, i + 8)]; i += 8 }
+    else if (w === 2) { const [l, k] = varint(b, i); i = k; if (l < 0 || !Number.isSafeInteger(l) || i + l > e) throw new Error('truncated'); yield [f, w, b.subarray(i, i + l)]; i += l }
+    else if (w === 5) { if (i + 4 > e) throw new Error('truncated float'); yield [f, w, b.subarray(i, i + 4)]; i += 4 }
+    else if (w === 1) { if (i + 8 > e) throw new Error('truncated double'); yield [f, w, b.subarray(i, i + 8)]; i += 8 }
     else throw new Error('unsupported wire type ' + w)
   }
 }
@@ -64,8 +65,9 @@ export function decodeFeed(buf) {
     else if (f === 2) {
       const e = {}
       for (const [ef, , ev] of fields(v)) { if (ef === 1) e.id = str(ev); else if (ef === 2) e.deleted = !!ev; else if (ef === 3) e.tripUpdate = tripUpdate(ev); else if (ef === 4) e.vehicle = vehiclePos(ev) }
-      out.entities.push(e)
+      if (!e.deleted) out.entities.push(e)
     }
   }
+  if (!out.header.version) throw new Error('missing feed header')
   return out
 }

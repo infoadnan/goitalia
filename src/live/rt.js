@@ -14,7 +14,7 @@ export function makeRt({ base = (typeof window !== 'undefined' && window.APP_CON
     if (!params.bbox && !params.trip && !params.start && params.all !== '1') return { ok: false, reason: 'no-proxy' }
     diag.calls++
     try {
-      const res = await fetchImpl(OFFICIAL_VEHICLES)
+      const res = await fetchImpl(OFFICIAL_VEHICLES, { signal: AbortSignal.timeout(timeoutMs) })
       if (!res.ok) throw new Error('HTTP ' + res.status)
       const feed = decodeFeed(new Uint8Array(await res.arrayBuffer())), box = params.bbox ? params.bbox.split(',').map(Number) : null
       feed.entities = feed.entities.filter((e) => e.vehicle && (!params.trip || e.vehicle.trip?.tripId === params.trip) && (!params.start || e.vehicle.trip?.startTime === params.start) && (!box || inBox(e.vehicle, box)))
@@ -36,14 +36,17 @@ export function makeRt({ base = (typeof window !== 'undefined' && window.APP_CON
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null, to = ctl && setTimeout(() => ctl.abort(), timeoutMs)
       try {
         const res = await fetchImpl(`${base}/rt/${kind}?${new URLSearchParams(params)}`, ctl ? { signal: ctl.signal } : undefined)
-        if (!res.ok) throw new Error('HTTP ' + res.status)
+        if (!res.ok) {
+          const info = await res.json().catch(() => null)
+          throw new Error(info?.detail?.startsWith('upstream') ? info.detail : 'HTTP ' + res.status)
+        }
         const feed = decodeFeed(new Uint8Array(await res.arrayBuffer()))
         const stale = +res.headers.get('x-stale') || 0
         diag.ok++; diag.lastOk = Date.now(); diag.stale = stale; diag.lastError = ''
         if (feed.header.timestamp) diag[kind === 'vehicles' ? 'vehiclesFeedTs' : 'tripsFeedTs'] = feed.header.timestamp
         return { ok: true, feed, feedTs: feed.header.timestamp || 0, stale, fetchedAt: +res.headers.get('x-fetched-at') || 0 }
       } catch (e) {
-        const reason = e?.name === 'AbortError' ? 'timeout' : 'unreachable'
+        const reason = e?.name === 'AbortError' ? 'timeout' : e?.message?.startsWith('upstream') ? e.message : 'unreachable'
         diag.lastError = `${reason}: ${e?.message || e}`
         return { ok: false, reason, error: String(e?.message || e) }
       } finally { if (to) clearTimeout(to) }
@@ -51,5 +54,6 @@ export function makeRt({ base = (typeof window !== 'undefined' && window.APP_CON
   }
 }
 // pick this trip's entities out of a (pre-filtered, but re-verified) feed
-export const vehicleFor = (feed, tripId) => feed?.entities.find((e) => e.vehicle?.trip?.tripId === tripId)?.vehicle || null
-export const tripUpdateFor = (feed, tripId) => feed?.entities.find((e) => e.tripUpdate?.trip?.tripId === tripId)?.tripUpdate || null
+const match = (entity, id, day) => entity?.trip?.tripId === id && (!day || !entity.trip.startDate || entity.trip.startDate === day)
+export const vehicleFor = (feed, tripId, day) => feed?.entities.find((e) => match(e.vehicle, tripId, day))?.vehicle || null
+export const tripUpdateFor = (feed, tripId, day) => feed?.entities.find((e) => match(e.tripUpdate, tripId, day))?.tripUpdate || null
