@@ -1,8 +1,0 @@
-name = "goitalia-live"
-main = "worker.js"
-compatibility_date = "2024-11-01"
-
-[vars]
-# Only these websites may call your proxy (comma-separated). Put your GitHub Pages origin here.
-ALLOWED_ORIGINS = "https://YOUR-USER.github.io"
-CACHE_SECONDS = "8"
