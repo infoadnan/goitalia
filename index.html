@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#F2F2F7" />
+    <meta name="description" content="Live public transport across Italy: departures, delays, live vehicles and journeys." />
+    <title>GoItalia</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230B6B4F'/%3E%3Cstop offset='1' stop-color='%2318A57A'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 12l17 40-17-9-17 9z' fill='white'/%3E%3C/svg%3E" />
+    <!-- EDIT THIS: your contact email or website (Transitous asks for visible contact info) -->
+    <!-- Optional cloud accounts (free Supabase project): fill both to enable real Sign in / Sign up + sync. Leave empty for on-device profiles. -->
+    <script>window.APP_CONFIG = { contact: 'your-email@example.com', apiBase: 'https://api.transitous.org', rtProxy: '', supabaseUrl: '', supabaseKey: '' }</script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>try{var t=JSON.parse(localStorage.getItem("theme"))||"system",d=t==="dark"||t==="night"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";if(t==="night")document.documentElement.dataset.night=""}catch(e){}</script>
+    <style>html{background:#F2F2F7}html[data-theme=dark]{background:#000}</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
