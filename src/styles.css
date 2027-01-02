@@ -513,3 +513,13 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
   .splash.out { opacity:0; animation:none !important; -webkit-mask-image:none; mask-image:none }
   .splash.out .sp-mark, .splash.out .sp-word, .splash.out .sp-route { animation:none !important }
 }
+
+/* Logo fly hand-off */
+.flyer { position:fixed; z-index:101; margin:0; pointer-events:none; overflow:visible }
+.flyer.sp-route path { animation:none; stroke:var(--brand); stroke-width:3; stroke-dasharray:none; vector-effect:non-scaling-stroke }
+.flyer.sp-route circle { animation:none; transform:none }
+.nav button span { display:inline-block }
+.device.boot1 .nav button i .ic { animation:rise .3s .1s var(--ease-enter) backwards }
+.device.boot1 .nav button:nth-child(2) i .ic { animation-delay:.16s } .device.boot1 .nav button:nth-child(3) i .ic { animation-delay:.22s } .device.boot1 .nav button:nth-child(4) i .ic { animation-delay:.28s }
+.device.boot2 .nav button[aria-current=page] i .ic { animation:hop .4s var(--ease) }
+@keyframes hop { 40% { transform:translateY(-5px) scale(1.12) } }

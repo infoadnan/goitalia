@@ -162,9 +162,48 @@ function NetBanner({ slow, error, cached, gpsSlow, onRetry, onLocate }) {
 }
 
 /* ---------- main ---------- */
+// Launch hand-off: copies escape the splash iris mask.
+function flyFromLogo() {
+  const arrow = document.querySelector('.splash .sp-mark .ic'), route = document.querySelector('.splash .sp-route')
+  const btn = document.querySelector('.nav button[aria-current=page]'), label = btn?.querySelector('span')
+  if (reduced() || !arrow?.animate || !route || !label) return
+  const fly = (el, frames, opts) => {
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height) return
+    const c = el.cloneNode(true)
+    c.classList.add('flyer')
+    c.setAttribute('aria-hidden','true')
+    Object.assign(c.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' })
+    document.body.appendChild(c)
+    try {
+      const animation = c.animate(frames(r), { fill: 'forwards', ...opts })
+      el.style.visibility = 'hidden'
+      const done = () => c.remove()
+      animation.finished.then(done, done)
+    } catch { c.remove() }
+  }
+  fly(arrow, r => [
+    { transform: 'none', color: '#fff' },
+    { transform: 'translateY(16px) scale(.9)', color: '#16B37E', offset: .22 },
+    { transform: 'translateY(' + (-r.bottom - 60) + 'px) scale(1.5)', color: '#16B37E' },
+  ], { duration: 780, easing: 'cubic-bezier(.5,0,.6,1)' })
+  const l = label.getBoundingClientRect()
+  fly(route, r => {
+    const x = l.left + l.width / 2 - (r.left + r.width / 2), y = l.top + l.height / 2 - (r.top + r.height / 2), k = l.width / r.width
+    return [
+      { transform: 'none', opacity: 1 },
+      { transform: 'translate(' + x*.6 + 'px,' + y*.55 + 'px) scale(' + (1+k)/2 + ',1.5)', opacity: 1, offset: .5 },
+      { transform: 'translate(' + x + 'px,' + y + 'px) scale(' + k + ',.6)', opacity: 1, offset: .82 },
+      { transform: 'translate(' + x + 'px,' + y + 'px) scale(0,.2)', opacity: 0 },
+    ]
+  }, { duration: 850, easing: 'cubic-bezier(.65,0,.25,1)' })
+  label.animate([{ transform: 'none' }, { transform: 'scale(1.35)', color: '#16B37E', offset: .4 }, { transform: 'none' }], { delay: 650, duration: 460, easing: 'cubic-bezier(.34,1.3,.64,1)' })
+  btn.querySelector('i')?.animate([{ transform: 'none' }, { transform: 'scale(1.18)', offset: .4 }, { transform: 'none' }], { delay: 690, duration: 460, easing: 'ease-out' })
+}
+
 function Splash({ onOut, onDone }) {
   const [out, setOut] = useState(false), done = useRef(false)
-  const leave = () => { if (done.current) return; done.current = true; setOut(true); onOut(); setTimeout(onDone, reduced() ? 120 : 650) }
+  const leave = () => { if (done.current) return; done.current = true; try { flyFromLogo() } catch {} setOut(true); onOut(); setTimeout(onDone, reduced() ? 120 : 650) }
   useEffect(() => { const id = setTimeout(leave, reduced() ? 400 : 1900); return () => clearTimeout(id) }, [])
   return (
     <div className={'splash' + (out ? ' out' : '')} onClick={leave} aria-hidden="true">
@@ -537,7 +576,7 @@ export default function App() {
       </section>
 
       <nav className="nav" aria-label="Main">
-        {NAV.map(([k, ic, label]) => { const Ic = I[ic]; return <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => goTab(k)}><i><Ic /></i>{t(label)}</button> })}
+        {NAV.map(([k, ic, label]) => { const Ic = I[ic]; return <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => goTab(k)}><i><Ic /></i><span>{t(label)}</span></button> })}
       </nav>
       {toast && <div className={toast.alert ? 'toast travel-notice' : 'toast'} role="status">{toast.text}</div>}
 
