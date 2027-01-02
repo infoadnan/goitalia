@@ -162,48 +162,81 @@ function NetBanner({ slow, error, cached, gpsSlow, onRetry, onLocate }) {
 }
 
 /* ---------- main ---------- */
-// Launch hand-off: copies escape the splash iris mask.
+// Animate copies outside the splash so the iris mask cannot clip them.
 function flyFromLogo() {
-  const arrow = document.querySelector('.splash .sp-mark .ic'), route = document.querySelector('.splash .sp-route')
-  const btn = document.querySelector('.nav button[aria-current=page]'), label = btn?.querySelector('span')
-  if (reduced() || !arrow?.animate || !route || !label) return
+  const arrow = document.querySelector('.splash .sp-mark .ic')
+  const word = document.querySelector('.splash .sp-word')
+  const route = document.querySelector('.splash .sp-route')
+  const home = document.querySelector('.nav button[data-k="home"]')
+  const lines = document.querySelector('.nav button[data-k="lines"]')
+  if (!arrow?.animate || !word || !route || !home || !lines) return
+
   const fly = (el, frames, opts) => {
     const r = el.getBoundingClientRect()
-    if (!r.width || !r.height) return
+    if (!r.width || !r.height) return false
     const c = el.cloneNode(true)
     c.classList.add('flyer')
-    c.setAttribute('aria-hidden','true')
+    c.setAttribute('aria-hidden', 'true')
     Object.assign(c.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' })
     document.body.appendChild(c)
+    // A suspended animation may never settle its finished promise.
+    const expiry = setTimeout(() => c.remove(), opts.duration + (opts.delay || 0) + 200)
+    const remove = () => { clearTimeout(expiry); c.remove() }
     try {
       const animation = c.animate(frames(r), { fill: 'forwards', ...opts })
+      animation.finished.then(remove, remove)
       el.style.visibility = 'hidden'
-      const done = () => c.remove()
-      animation.finished.then(done, done)
-    } catch { c.remove() }
+      return true
+    } catch {
+      remove()
+      return false
+    }
   }
+
   fly(arrow, r => [
     { transform: 'none', color: '#fff' },
     { transform: 'translateY(16px) scale(.9)', color: '#16B37E', offset: .22 },
-    { transform: 'translateY(' + (-r.bottom - 60) + 'px) scale(1.5)', color: '#16B37E' },
+    { transform: `translateY(${-r.bottom - 60}px) scale(1.5)`, color: '#16B37E' },
   ], { duration: 780, easing: 'cubic-bezier(.5,0,.6,1)' })
-  const l = label.getBoundingClientRect()
-  fly(route, r => {
-    const x = l.left + l.width / 2 - (r.left + r.width / 2), y = l.top + l.height / 2 - (r.top + r.height / 2), k = l.width / r.width
-    return [
-      { transform: 'none', opacity: 1 },
-      { transform: 'translate(' + x*.6 + 'px,' + y*.55 + 'px) scale(' + (1+k)/2 + ',1.5)', opacity: 1, offset: .5 },
-      { transform: 'translate(' + x + 'px,' + y + 'px) scale(' + k + ',.6)', opacity: 1, offset: .82 },
-      { transform: 'translate(' + x + 'px,' + y + 'px) scale(0,.2)', opacity: 0 },
-    ]
-  }, { duration: 850, easing: 'cubic-bezier(.65,0,.25,1)' })
-  label.animate([{ transform: 'none' }, { transform: 'scale(1.35)', color: '#16B37E', offset: .4 }, { transform: 'none' }], { delay: 650, duration: 460, easing: 'cubic-bezier(.34,1.3,.64,1)' })
-  btn.querySelector('i')?.animate([{ transform: 'none' }, { transform: 'scale(1.18)', offset: .4 }, { transform: 'none' }], { delay: 690, duration: 460, easing: 'ease-out' })
+
+  // Measure each target before the navigation bar starts to move.
+  const into = (el, btn, delay) => {
+    const label = btn.querySelector('span')
+    if (!label?.animate) return
+    const l = label.getBoundingClientRect()
+    if (!l.width || !l.height) return
+    const started = fly(el, r => {
+      const x = l.left + l.width / 2 - (r.left + r.width / 2), y = l.top + l.height / 2 - (r.top + r.height / 2), k = l.width / r.width
+      const sy = el === word ? k : .6
+      return [
+        { transform: 'none', opacity: 1 },
+        { transform: `translate(${x * .45}px,${y * .5}px) scale(${(1 + k) / 2},${(1 + sy) / 2})`, opacity: 1, offset: .5 },
+        { transform: `translate(${x}px,${y}px) scale(${k},${sy})`, opacity: 1, offset: .82 },
+        { transform: `translate(${x}px,${y}px) scale(0)`, opacity: 0 },
+      ]
+    }, { duration: 850, delay, easing: 'cubic-bezier(.65,0,.25,1)' })
+    if (!started) return
+    label.animate([{ transform: 'none' }, { transform: 'scale(1.35)', color: '#16B37E', offset: .4 }, { transform: 'none' }], { delay: delay + 650, duration: 460, easing: 'cubic-bezier(.34,1.3,.64,1)' })
+    btn.querySelector('i')?.animate?.([{ transform: 'none' }, { transform: 'scale(1.18)', offset: .4 }, { transform: 'none' }], { delay: delay + 690, duration: 460, easing: 'ease-out' })
+  }
+  into(word, home, 0)
+  into(route, lines, 90)
 }
 
 function Splash({ onOut, onDone }) {
   const [out, setOut] = useState(false), done = useRef(false)
-  const leave = () => { if (done.current) return; done.current = true; try { flyFromLogo() } catch {} setOut(true); onOut(); setTimeout(onDone, reduced() ? 120 : 650) }
+  const leave = () => {
+    if (done.current) return
+    done.current = true
+    const skipMotion = reduced()
+    // Dismiss the splash even if the browser cannot start a logo animation.
+    setTimeout(onDone, skipMotion ? 120 : 650)
+    if (!skipMotion) {
+      try { flyFromLogo() } catch { /* Continue with the CSS transition. */ }
+    }
+    setOut(true)
+    onOut()
+  }
   useEffect(() => { const id = setTimeout(leave, reduced() ? 400 : 1900); return () => clearTimeout(id) }, [])
   return (
     <div className={'splash' + (out ? ' out' : '')} onClick={leave} aria-hidden="true">
@@ -576,7 +609,7 @@ export default function App() {
       </section>
 
       <nav className="nav" aria-label="Main">
-        {NAV.map(([k, ic, label]) => { const Ic = I[ic]; return <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => goTab(k)}><i><Ic /></i><span>{t(label)}</span></button> })}
+        {NAV.map(([k, ic, label]) => { const Ic = I[ic]; return <button key={k} data-k={k} aria-current={tab === k ? 'page' : undefined} onClick={() => goTab(k)}><i><Ic /></i><span>{t(label)}</span></button> })}
       </nav>
       {toast && <div className={toast.alert ? 'toast travel-notice' : 'toast'} role="status">{toast.text}</div>}
 

@@ -516,6 +516,7 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
 
 /* Logo fly hand-off */
 .flyer { position:fixed; z-index:101; margin:0; pointer-events:none; overflow:visible }
+.flyer.sp-word { animation:none; opacity:1; white-space:nowrap; text-align:center }
 .flyer.sp-route path { animation:none; stroke:var(--brand); stroke-width:3; stroke-dasharray:none; vector-effect:non-scaling-stroke }
 .flyer.sp-route circle { animation:none; transform:none }
 .nav button span { display:inline-block }
