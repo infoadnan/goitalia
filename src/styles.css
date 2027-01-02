@@ -482,3 +482,20 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
   .origin-time { margin-left:0 }
   .nav button { font-size:10px }
 }
+
+/* ---- motion polish ---- */
+:root { --ease-enter:cubic-bezier(.05,.7,.1,1) }
+/* backwards fill: entrance no longer holds transform afterwards, so press feedback animates */
+.screen, .screen.fwd, .screen.back { animation-timing-function:var(--ease-enter); animation-fill-mode:backwards }
+.stagger > * { animation:rise .36s var(--ease-enter) backwards; animation-delay:calc(min(var(--i,0), 8) * 40ms) }
+.tile { animation:rise .4s var(--ease-enter) backwards; animation-delay:calc(min(var(--i,0), 6) * 50ms) }
+/* toast keeps its -50% centring while entering (it used to slide in sideways) */
+.toast { animation:toast-in .32s var(--ease-enter) backwards }
+@keyframes toast-in { from { opacity:0; transform:translate(-50%,14px) scale(.96) } }
+/* only transition what changes */
+.chp { transition:background-color .2s,color .2s,box-shadow .2s,transform .25s var(--spring) }
+.tabs2 button, .seg button { transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .25s var(--ease),transform .2s var(--spring) }
+/* quick press, softer release */
+.icbtn, .btn, .search, .qk, .dep, .trip, .tile { transition-duration:.22s }
+.icbtn:active, .btn:active, .search:active, .qk:active, .dep:active, .trip:active, .tile:active, .nav button:active i { transition-duration:80ms }
+.fab:active { transition-duration:.45s,80ms }
