@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import maplibregl from 'maplibre-gl'
-import { get } from './api.js'
+import { get, clearApiCache } from './api.js'
+import { More as MoreMenu } from './more/More.jsx'
+import { useTravel, useReminders } from './more/useTravel.js'
+import { STORE, clearTimetables, planParams, point, remember, speed, stopKey, withinPreferences } from './more/travel.js'
 import { t, setLang } from './i18n.js'
 import { useLiveTrip } from './live/useLiveTrip.js'
 import { pointAt, makeLine, stopDistances } from './live/geo.js'
@@ -11,7 +14,7 @@ import { rt, stat } from './live/instance.js'
 import { I, Glyph } from './icons.jsx'
 import { GLYPH, STOPK } from './glyphs.js'
 import { addLayers, STYLES, showRoute, clearRoute, fitPts, fc, el, marker, reduced, vehEl } from './mapkit.js'
-import { CATS, CAT_COLOR, MODE_OF, modeCat, lineColor, onColor, lineName, nice, hav, walkMin, fmtTime, fmtDay, minutesUntil, romeHour, decode, ld, sv, nearestCity, bearing, stopCat, stopCats, guessCats, shortOperator, isNight, isMetroCode, delayMin, timeTone } from './util.js'
+import { CATS, CAT_COLOR, MODE_OF, modeCat, lineColor, onColor, lineName, nice, hav, walkMin, setUnits, fmtTime, fmtDay, minutesUntil, romeHour, decode, ld, sv, nearestCity, bearing, stopCat, stopCats, guessCats, shortOperator, isNight, isMetroCode, delayMin, timeTone } from './util.js'
 
 const CFG = { RADIUS: 2000, REFRESH: 20,
   // [how many, max metres] of the nearest stops to keep for every transport type
@@ -47,18 +50,21 @@ function Delay({ sched, actual, rt, cancelled }) {
 // the departure a passenger can actually take next (cancelled ones are skipped)
 const nextOf = (list) => list.find((y) => !depInfo(y).cancelled)
 const byNext = (groups) => [...groups].sort((a, b) => { const at = (g) => { const y = nextOf(g); return y ? +new Date(depInfo(y).dep) : Infinity }; return at(a) - at(b) })
+const DepartureDisplay = createContext('both')
 function When({ x }) {
+  const display = useContext(DepartureDisplay)
   const { dep, sched, rt, gps, cancelled, m, tone, late } = depInfo(x), far = m >= 60
   const live = !cancelled && (rt || gps)
+  const absolute = display === 'clock' || (far && display === 'both')
   const framed = live || (!cancelled && m > 0 && !far)
   const colour = tone === 'now' && !live ? '' : tone
   return (
     <span className="tm">
-      <span className={'minutes ' + colour + (framed ? ' framed' : '')}>
+      <span className={'minutes ' + colour + (framed ? ' framed' : '') + (display === 'clock' ? ' absolute' : '')}>
         {live && <I.live />}
-        {cancelled ? <s>{fmtTime(sched || dep)}</s> : m <= 0 ? <Roll k="n">{t('now')}</Roll> : !far ? <><Roll k={m}>{m}</Roll><small>{t('min')}</small></> : fmtTime(dep)}
+        {cancelled ? <s>{fmtTime(sched || dep)}</s> : absolute ? fmtTime(dep) : m <= 0 ? <Roll k="n">{t('now')}</Roll> : <><Roll k={m}>{m}</Roll><small>{t('min')}</small></>}
       </span>
-      {!cancelled && <span className="clock">
+      {!cancelled && display === 'both' && <span className="clock">
         <span>{t(rt ? 'est' : 'sched')}{!far && ' ' + fmtTime(dep)}</span>
         {late !== 0 && <span>{t('sched')} <s>{fmtTime(sched)}</s></span>}
       </span>}
@@ -67,7 +73,6 @@ function When({ x }) {
 }
 const STATION_CATS = ['metro', 'train', 'ferry']                    // stations (many platforms) are grouped; bus/tram poles are exact
 const isStationLike = (cats) => cats.some((c) => STATION_CATS.includes(c))
-const stopKey = (s) => (s.exact ? s.stopId : s.parentId || s.stopId)
 const sameStop = (a, b) => a === b || (!String(b).includes('_') && String(a).endsWith('_' + b))
 // Only departures where a passenger can really get on at THIS stop: no terminus arrivals, no drop-off-only,
 // and (for bus/tram poles) nothing that belongs to a neighbouring pole of the same stop group (other side of the road, other direction).
@@ -96,8 +101,10 @@ async function withRomeLive(rows, s) {
   return rows.map(x => wanted(x) ? applyRomeFeed(x, vehicles, updates[ids.indexOf(stop(x))]) : x)
 }
 
-async function stopRows(s, n, ttl = 15) {
-  const r = await get('/api/v1/stoptimes', { stopId: stopKey(s), n: s.exact ? Math.min(60, n * 2) : n }, { ttl })
+async function stopRows(s, n, ttl = 15, end = 0) {
+  const params = { stopId: stopKey(s), n: s.exact ? Math.min(60, n * 2) : n }
+  if (end) Object.assign(params, { n: 60, time: new Date(end - 1000).toISOString(), direction: 'EARLIER' })
+  const r = await get('/api/v1/stoptimes', params, { ttl })
   return boardable(r.stopTimes, s).map(x => ({ ...x, checkedAt: Date.now() }))
 }
 
@@ -176,7 +183,6 @@ export default function App() {
   const [theme, setTheme] = useState(() => ld('theme', 'system'))
   const [sysDark, setSysDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches)
   const dark = theme === 'dark' || theme === 'night' || (theme === 'system' && sysDark)
-  const darkRef = useRef(dark); darkRef.current = dark
   const [tab, setTab] = useState('home')
   const [stack, setStack] = useState([])
   const [dir, setDir] = useState('fade')
@@ -209,7 +215,7 @@ export default function App() {
   const meRef = useRef(null), mk = useRef({}), sheetPx = useRef(0)
   const screen = stack[stack.length - 1] || { t: tab }
 
-  useLayoutEffect(() => { const body = document.getElementById('body'); if (body) body.scrollTop = 0 }, [screen.t, screen.ref?.tripId, screen.s?.stopId])
+  useLayoutEffect(() => { const body = document.getElementById('body'); if (body) body.scrollTop = 0 }, [screen.t, screen.panel, screen.ref?.tripId, screen.s?.stopId])
   useEffect(() => { document.documentElement.lang = lang }, [lang])
   const [, refreshClock] = useState(0)
   useEffect(() => {
@@ -238,7 +244,18 @@ export default function App() {
     const id = setTimeout(() => sbFetch('/rest/v1/user_data?on_conflict=user_id', { token: user.token, headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: { user_id: user.id, data: snapshot() } }).catch(() => {}), 1500)
     return () => clearTimeout(id)
   }, [favs, favStops, pref, user])
-  const say = (m) => { setToast(m); setTimeout(() => setToast(''), 2400) }
+  const toastTimer = useRef()
+  const say = useCallback((m, duration = 2400) => {
+    clearTimeout(toastTimer.current)
+    setToast({ text: m, alert: duration > 2400 })
+    toastTimer.current = setTimeout(() => setToast(''), duration)
+  }, [])
+  const [prefs, update] = useTravel(say)
+  setUnits(speed[prefs.pace], prefs.clock)
+  useReminders(prefs, update, nearby, say)
+  const mapDark = prefs.mapStyle === 'auto' ? dark : prefs.mapStyle === 'dark'
+  const darkRef = useRef(mapDark); darkRef.current = mapDark
+  const precise = useRef(prefs.precise); precise.current = prefs.precise
 
   /* layout + theme */
   useLayoutEffect(() => {
@@ -274,7 +291,7 @@ export default function App() {
   const mapPos = useRef(CFG.CENTER)
   useEffect(() => {
     let m
-    try { m = new maplibregl.Map({ container: mapEl.current, style: STYLES[dark ? 'dark' : 'light'][0], center: [CFG.CENTER[1], CFG.CENTER[0]], zoom: 13.5, attributionControl: false }) } catch { setMapUnavailable(true); return }
+    try { m = new maplibregl.Map({ container: mapEl.current, style: STYLES[mapDark ? 'dark' : 'light'][0], center: [CFG.CENTER[1], CFG.CENTER[0]], zoom: 13.5, attributionControl: false }) } catch { setMapUnavailable(true); return }
     m.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: `<a href="https://transitous.org/sources" target="_blank" rel="noreferrer">Transitous</a>${contact ? ' · ' + contact : ''}` }), 'bottom-left')
     const fold = () => { const b = m.getContainer().querySelector('.maplibregl-ctrl-attrib'); b?.classList.remove('maplibregl-compact-show'); b?.removeAttribute('open') }
     m.on('load', fold); m.on('resize', fold); m.on('style.load', fold); const foldTimer = setTimeout(fold, 400)
@@ -291,8 +308,8 @@ export default function App() {
   }, [])
   useEffect(() => { // theme change -> restyle
     const m = map.current; if (!m || !m.isStyleLoaded()) return
-    ready.current = false; m.setStyle(STYLES[dark ? 'dark' : 'light'][0])
-  }, [dark])
+    ready.current = false; m.setStyle(STYLES[mapDark ? 'dark' : 'light'][0])
+  }, [mapDark])
   useEffect(() => { map.current?.resize() }, [wide])
 
   /* my location */
@@ -303,7 +320,7 @@ export default function App() {
       setGpsWait(false); const c = [p.coords.latitude, p.coords.longitude]; meRef.current = c; setMe(c)
       if (fly && map.current) flyVis([c[1], c[0]], 15.5)
       res(c)
-    }, () => { setGpsWait(false); res(null) }, { enableHighAccuracy: true, timeout: 9000, maximumAge: 20000 })
+    }, () => { setGpsWait(false); res(null) }, { enableHighAccuracy: precise.current, timeout: 9000, maximumAge: 20000 })
   }), [])
   useEffect(() => {
     if (!me || !map.current) return
@@ -385,10 +402,10 @@ export default function App() {
     const refresh = () => {
       if (!document.hidden && !nbRef.current.loading && ['home', 'nearby', 'lines'].includes(scrRef.current)) loadNearby(nbRef.current.center, true)
     }
-    const id = setInterval(refresh, 90000)
+    const id = setInterval(refresh, prefs.saver ? 180000 : 90000)
     document.addEventListener('visibilitychange', refresh)
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', refresh) }
-  }, [onboard, loadNearby])
+  }, [onboard, loadNearby, prefs.saver])
   useEffect(() => { if (!nearby.loading) { setSlow(false); return } const id = setTimeout(() => setSlow(true), 7000); return () => clearTimeout(id) }, [nearby.loading])
   useEffect(() => { if (!gpsWait) { setGpsSlow(false); return } const id = setTimeout(() => setGpsSlow(true), 7000); return () => clearTimeout(id) }, [gpsWait])
   const nbRef = useRef(nearby); nbRef.current = nearby
@@ -413,9 +430,9 @@ export default function App() {
       const index = new Map(fresh.map(s => [s.key, s]))
       setNearby(old => ({ ...old, updated: Date.now(), stops: old.stops.map(s => index.get(s.key) || s) }))
       enrich(fresh.filter(s => !s.times?.[0]?.saved), id)
-    }, CFG.REFRESH * 1000)
+    }, (prefs.saver ? 60 : CFG.REFRESH) * 1000)
     return () => { disposed = true; clearInterval(timer) }
-  }, [onboard])
+  }, [onboard, prefs.saver])
 
   const loadStopsLayer = useCallback(async () => {
     const m = map.current
@@ -456,13 +473,18 @@ export default function App() {
   const isFav = (s) => favStops.some((f) => f.id === stopKey(s))
   const startPlan = (to) => { setPlan((p) => ({ ...p, to: to || p.to, res: null, err: '' })); push({ t: 'plan' }) }
 
+  const startRoute = ({ from, to }) => {
+    setPlan({ from, to, mode: 'now', value: '', res: null, err: '', loading: false })
+    push({ t: 'plan' })
+  }
+
   const legendCats = screen.t === 'trip' ? [modeCat(screen.ref.mode)] : screen.t === 'nearby' ? CATS.filter((c) => c !== 'all' && nearby.stops.some((x) => (x.times || []).some((y) => modeCat(y.mode) === c))) : []
   const strikeEl = strike && !strikeOff && (
     <div className="strike" role="alert"><I.warn /><a href="https://scioperi.mit.gov.it/mit2/public/scioperi" target="_blank" rel="noreferrer"><b>{t('Strike alert')}</b> {strike.headerText}</a><button onClick={() => setStrikeOff(true)} aria-label="Close"><I.close /></button></div>)
   const common = { mapPos, findMe, push, pop, openTrip, map, say, pad, snap, setSnap, wide, flyVis, estPos }
 
   return (
-    <div data-screen={screen.t} className={'device boot' + boot + (laid ? ' laid' : '')} ref={appEl} style={{ '--sheet': sheetH + 'px' }} data-snap={snap} data-full={full}>
+    <div data-screen={screen.t} data-layout={prefs.layout} className={'device boot' + boot + (laid ? ' laid' : '')} ref={appEl} style={{ '--sheet': sheetH + 'px' }} data-snap={snap} data-full={full}>
       <div ref={mapEl} className="map" role="region" aria-label="Map" />
       <div className="topbar" ref={topEl}>
         {mapUnavailable && <div className="map-warning" role="status">{t('Map unavailable. Timetables still work.')}</div>}
@@ -483,19 +505,28 @@ export default function App() {
         <div className="grab" role="button" tabIndex={0} aria-label="Resize" onPointerDown={gDown} onPointerMove={gMove} onPointerUp={gUp} onPointerCancel={gUp} onKeyDown={(e) => e.key === 'Enter' && setSnap((snap + 1) % 3)}><span /></div>
         <div className="sheet-body" id="body">
           {['home', 'nearby', 'lines'].includes(screen.t) && <NetBanner slow={slow} error={nearby.error} cached={nearby.cached} gpsSlow={gpsSlow} onRetry={() => loadNearby()} onLocate={findMe} />}
-          <div key={screen.t + (screen.ref?.tripId || screen.s?.stopId || screen.i || '')} className={'screen ' + dir}>
+          <div key={screen.t + (screen.panel || screen.ref?.tripId || screen.s?.stopId || screen.i || '')} className={'screen ' + dir}>
             {full && <div className="pagehead"><div className="logo"><i><I.nav /></i><span className="wm"><b>Go</b>Italia</span></div>{nearby.error && <span className="badge-off">{t('Offline')}</span>}</div>}
             {full && strikeEl}
+            <DepartureDisplay.Provider value={prefs.display}>
             {screen.t === 'home' && <Home {...common} me={me} nearby={nearby} loadNearby={loadNearby} favs={favs} startPlan={startPlan} goTab={goTab} />}
             {screen.t === 'nearby' && <Nearby {...common} nearby={nearby} loadNearby={loadNearby} filter={filter} setFilter={setFilter} stTab={stTab} setStTab={setStTab} favStops={favStops} />}
             {screen.t === 'stop' && <StopView {...common} s={screen.s} nearby={nearby} fav={isFav(screen.s)} toggleFav={() => toggleFav(screen.s)} me={me} />}
+            </DepartureDisplay.Provider>
             {screen.t === 'trip' && <TripView {...common} ref0={screen.ref} setTripLive={setTripLive} />}
             {screen.t === 'lines' && <Lines {...common} nearby={nearby} alerts={alerts} />}
             {screen.t === 'tickets' && <Tickets me={me} nearby={nearby} map={map} />}
-            {screen.t === 'more' && <More lang={lang} setL={(v) => { setL(v); sv('lang', v) }} theme={theme} setTheme={(v) => { setTheme(v); sv('theme', v) }} pref={pref} setPref={(v) => { setPref(v); sv('pref', v) }} favs={favs} setFavs={(v) => { setFavs(v); sv('favs', v) }} favStops={favStops} setFavStops={(v) => { setFavStops(v); sv('favStops', v) }} estPos={estPos} setEstPos={(v) => { setEstPosState(v); sv('estPos', v) }} push={push} user={user} signOut={signOut} say={say} />}
+            {screen.t === 'more' && <More screen={screen} pop={pop} prefs={prefs} update={update} nearby={nearby}
+              openTrip={openTrip} startRoute={startRoute} plan={plan} push={push} user={user} signOut={signOut} say={say}
+              lang={lang} setL={(v) => { setL(v); sv('lang', v) }}
+              theme={theme} setTheme={(v) => { setTheme(v); sv('theme', v) }}
+              pref={pref} setPref={(v) => { setPref(v); sv('pref', v) }}
+              favs={favs} setFavs={(v) => { setFavs(v); sv('favs', v) }}
+              favStops={favStops} setFavStops={(v) => { setFavStops(v); sv('favStops', v) }}
+              estPos={estPos} setEstPos={(v) => { setEstPosState(v); sv('estPos', v) }} />}
             {['signin', 'signup', 'profile'].includes(screen.t) && <Auth mode={screen.t} user={user} setUser={saveUser} pop={pop} push={push} onSignedIn={syncDown} />}
             {screen.t === 'livestatus' && <LiveStatus pop={pop} />}
-            {screen.t === 'plan' && <Plan {...common} plan={plan} setPlan={setPlan} me={me} favs={favs} pref={pref} setAlerts={setAlerts} />}
+            {screen.t === 'plan' && <Plan prefs={prefs} update={update} {...common} plan={plan} setPlan={setPlan} me={me} favs={favs} pref={pref} setAlerts={setAlerts} />}
             {screen.t === 'detail' && <Detail {...common} plan={plan} i={screen.i} pref={pref} />}
             {screen.t === 'place' && <Plan {...common} plan={plan} setPlan={setPlan} me={me} favs={favs} pref={pref} setAlerts={setAlerts} pickFav={screen.k} setFavs={(v) => { setFavs(v); sv('favs', v) }} />}
           </div>
@@ -505,7 +536,7 @@ export default function App() {
       <nav className="nav" aria-label="Main">
         {NAV.map(([k, ic, label]) => { const Ic = I[ic]; return <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => goTab(k)}><i><Ic /></i>{t(label)}</button> })}
       </nav>
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && <div className={toast.alert ? 'toast travel-notice' : 'toast'} role="status">{toast.text}</div>}
 
       {boot < 2 && <Splash onOut={() => setBoot(1)} onDone={() => setBoot(2)} />}
       {onboard && (
@@ -911,19 +942,21 @@ function Auth({ mode, user, setUser, pop, push, onSignedIn }) {
   )
 }
 
-function More({ lang, setL, theme, setTheme, pref, setPref, favs, setFavs, favStops, setFavStops, estPos, setEstPos, push, user, signOut, say }) {
+function More(props) {
+  const { push, user, say } = props
   const share = async () => { const d = { title: 'GoItalia', url: location.href.split('#')[0] }; try { navigator.share ? await navigator.share(d) : (await navigator.clipboard.writeText(d.url), say(t('Link copied'))) } catch {} }
   const clearAll = () => {
     if (!confirm(t('Delete all saved data on this device?'))) return
     try {
-      const keys = ['user', 'favs', 'favStops', 'pref', 'onboarded', 'useLocation', 'lang', 'theme', 'estPos', 'cache.nearby', 'cache.trips']
-      Object.keys(localStorage).forEach(k => { if (keys.includes(k) || /^cache\.(stop|trip)\./.test(k)) localStorage.removeItem(k) })
+      const keys = ['user', 'favs', 'favStops', 'pref', 'onboarded', 'useLocation', 'lang', 'theme', 'estPos', STORE]
+      keys.forEach(k => localStorage.removeItem(k))
+      clearTimetables()
     } catch {}
     location.reload()
   }
   return (
-    <>
-      <h1 className="title">{t('More')}</h1>
+    <MoreMenu {...props} contact={contact} share={share} clearAll={clearAll} loadBoard={stopRows}
+      clearCache={() => { clearApiCache(); feedCache.clear() }}>
       {user ? (
         <div className="pcard"><span className="avatar">{initials(user.name)}</span><div className="pc-t"><b>{user.name}</b><small>{user.email || (user.local ? t('Profile on this device') : '')}</small></div>
           <button className="link" onClick={() => push({ t: 'profile' })}>{t('Edit')}</button></div>
@@ -931,34 +964,11 @@ function More({ lang, setL, theme, setTheme, pref, setPref, favs, setFavs, favSt
         <div className="pcard solo"><span className="avatar"><I.user /></span><div className="pc-t"><b>{t('Your profile')}</b><small>{t(SB ? 'Save places and settings, and sync them across devices.' : 'Profile on this device')}</small></div>
           <div className="pc-btns">{SB && <button className="btn primary" onClick={() => push({ t: 'signin' })}>{t('Sign in')}</button>}<button className="btn tonal" onClick={() => push({ t: 'signup' })}>{t(SB ? 'Sign up' : 'Create profile')}</button></div></div>
       )}
-      <h2>{t('Language')}</h2><Seg value={lang} onChange={setL} opts={[['en', 'English'], ['it', 'Italiano']]} />
-      <h2>{t('Appearance')}</h2><Seg value={theme} onChange={setTheme} opts={[['system', t('System')], ['light', t('Light')], ['dark', t('Dark')], ['night', t('Night')]]} />
-      <h2>{t('Route preference')}</h2><Seg value={pref} onChange={setPref} opts={[['fast', t('Fastest')], ['fewest', t('Fewest changes')], ['walk', t('Least walking')]]} />
-      <h2>{t('Estimated position')}</h2><Seg value={estPos ? 'on' : 'off'} onChange={(v) => setEstPos(v === 'on')} opts={[['off', t('Off')], ['on', t('On')]]} />
-      <p className="muted small">{t('When a bus has no official GPS, show a grey estimate from the stop times. It is never shown as live.')}</p>
-      <h2>{t('Saved places')}</h2>
-      <div className="card">{['home', 'work'].map((k) => (
-        <div key={k} className="dep line static"><div className="hd">{t(k === 'home' ? 'Home' : 'Work')}<small>{favs[k] ? nice(favs[k].name) : t('Not set')}</small></div>
-          <button className="link" onClick={() => push({ t: 'place', k })}>{favs[k] ? t('Change') : t('Set')}</button>{favs[k] && <button className="link" onClick={() => { const f = { ...favs }; delete f[k]; setFavs(f) }}>{t('Remove')}</button>}</div>))}</div>
-      <h2>{t('Favourite stops')}</h2>
-      <div className="card">{favStops.length ? favStops.map((f) => (
-        <div key={f.id} className="dep line static"><span className="sq" style={{ background: stopColor('bus') }}><StopIcon cat="bus" /></span><div className="hd">{nice(f.name)}</div><button className="link" onClick={() => setFavStops(favStops.filter((x) => x.id !== f.id))}>{t('Remove')}</button></div>
-      )) : <p className="muted pad">{t('No favourite stops yet. Tap the star on a stop to add it.')}</p>}</div>
-      <h2>{t('App')}</h2>
-      <div className="card">
-        <button className="dep line" onClick={share}><div className="hd">{t('Share the app')}</div><I.chev /></button>
-        {contact.includes('@') && !contact.endsWith('@example.com') && <a className="dep line" href={`mailto:${contact}?subject=GoItalia%20feedback`}><div className="hd">{t('Send feedback')}</div><I.chev /></a>}
-        <button className="dep line" onClick={() => push({ t: 'livestatus' })}><div className="hd">{t('Live data status')}<small>{t('Official feeds, GPS freshness and update interval')}</small></div><I.chev /></button>
-        <button className="dep line" onClick={clearAll}><div className="hd">{t('Delete saved data')}<small>{t('Favourites, places, settings and profile on this device')}</small></div><I.chev /></button>
-        {user && <button className="dep line" onClick={signOut}><div className="hd">{t('Sign out')}</div><I.chev /></button>}
-      </div>
-      <p className="copy sources"><a href="https://transitous.org/sources/" target="_blank" rel="noreferrer">Transitous</a> · <a href="https://romamobilita.it/sistemi-e-tecnologie/open-data/" target="_blank" rel="noreferrer">Roma Mobilità</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a><br /><a href="https://github.com/infoadnan/goitalia" target="_blank" rel="noreferrer">GoItalia · GitHub</a></p>
-      <p className="copy">Copyright by ITGo</p>
-    </>
+    </MoreMenu>
   )
 }
 
-function Plan({ findMe, plan, setPlan, me, favs, pref, push, pop, map, pad, setAlerts, pickFav, setFavs }) {
+function Plan({ prefs, update, findMe, plan, setPlan, me, favs, pref, push, pop, map, pad, setAlerts, pickFav, setFavs }) {
   const [field, setField] = useState(plan.to ? 'from' : 'to'), [q, setQ] = useState(''), [opts, setOpts] = useState([])
   const set = (o) => setPlan((p) => ({ ...p, ...(['from', 'to', 'value', 'mode'].some(k => k in o) ? { res: null, err: '' } : {}), ...o }))
   useEffect(() => {
@@ -979,18 +989,22 @@ function Plan({ findMe, plan, setPlan, me, favs, pref, push, pop, map, pad, setA
     if (pickFav) { setFavs({ ...favs, [pickFav]: p }); pop(); return }
     set({ [field]: p }); setQ(''); setOpts([]); if (field === 'to' && !plan.from) setField('from')
   }
-  const from = plan.from || (me ? { name: t('My location'), lat: me[0], lon: me[1] } : null)
+  const from = plan.from || (me ? { isLocation: true, name: t('My location'), lat: me[0], lon: me[1] } : null)
   async function run() {
     if (!from || !plan.to) return
     set({ loading: true, err: '', res: null })
     const when = plan.mode === 'now' || !plan.value ? null : new Date(plan.value)
     try {
-      const r = await get('/api/v5/plan', { fromPlace: `${from.lat},${from.lon}`, toPlace: `${plan.to.lat},${plan.to.lon}`, time: when?.toISOString(), arriveBy: plan.mode === 'arrive' && when ? 'true' : null, numItineraries: 6 }, { ttl: 60 })
-      let its = r.itineraries || []
+      const r = await get('/api/v5/plan', { fromPlace: `${from.lat},${from.lon}`, toPlace: `${plan.to.lat},${plan.to.lon}`, time: when?.toISOString(), arriveBy: plan.mode === 'arrive' && when ? 'true' : null, numItineraries: 6, ...planParams(prefs) }, { ttl: 60 })
+      let its = (r.itineraries || []).filter(it => withinPreferences(it, prefs))
+      if (its.length && prefs.history && !plan.to.isLocation) {
+        const route = { from: plan.from?.isLocation ? null : point(plan.from), to: point(plan.to) }
+        update(p => p.history ? { recent: remember(p.recent, route) } : {})
+      }
       const al = []; its.forEach((it) => it.legs.forEach((l) => (l.alerts || []).forEach((a) => a.headerText && al.push(a)))); if (al.length) setAlerts((o) => [...o, ...al.filter((a) => !o.some((b) => b.headerText === a.headerText))])
       const walk = (x) => x.legs.filter((l) => l.mode === 'WALK').reduce((n, l) => n + l.duration, 0)
       its = pref === 'fewest' ? [...its].sort((a, b) => a.transfers - b.transfers || a.duration - b.duration) : pref === 'walk' ? [...its].sort((a, b) => walk(a) - walk(b) || a.duration - b.duration) : its
-      set({ loading: false, res: its, err: its.length ? '' : t('No route found. Check that both points are in a covered city.') })
+      set({ loading: false, res: its, err: its.length ? '' : t(prefs.limit || prefs.modes.length ? 'No routes found. Check travel preferences in More.' : 'No route found. Check that both points are in a covered city.') })
     } catch (e) { set({ loading: false, err: t("Couldn't plan this trip right now. Try again.") }) }
   }
   const mins = (s) => Math.max(1, Math.round(s / 60))

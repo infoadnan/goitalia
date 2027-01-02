@@ -1,0 +1,65 @@
+/* More uses the same glass, type and theme tokens as the main sheet. */
+/* The back animation shares its class with the inline back button. */
+[data-screen=more] .screen.back { display:block; padding:0; font-weight:inherit; color:inherit }
+.more-menu { overflow-wrap:anywhere; color:var(--fg) }
+.device[data-screen=more] .toast, .device .travel-notice {
+  bottom:calc(var(--base) + 10px); width:max-content; max-width:min(420px,calc(100% - 32px));
+  pointer-events:none; overflow-wrap:anywhere; font-size:14px; line-height:1.35;
+}
+@media (min-width:900px) { .device .travel-notice { bottom:80px } }
+.more-menu .card:empty { display:none }
+.more-menu .seg button { min-width:0; min-height:36px; padding:8px 4px; line-height:1.2 }
+.more-menu .btn { text-align:center }
+.more-menu .back, .more-menu .link { min-height:44px }
+.more-menu .link { flex:none }
+.more-row-item, .more-pair { display:flex; align-items:center; min-width:0; width:100% }
+.more-row-item {
+  text-align:left; color:inherit; text-decoration:none; min-height:54px;
+  padding:11px 15px; gap:12px; font-size:15px; line-height:1.3;
+}
+.more-pair { padding-right:6px; gap:2px }
+.more-pair > .more-row-item { flex:1; padding-right:4px }
+.more-menu .card > :is(.more-row-item,.more-pair):not(:last-child) {
+  background-image:linear-gradient(var(--line),var(--line));
+  background-position:bottom right; background-repeat:no-repeat; background-size:calc(100% - 15px) 1px;
+}
+.more-menu :is(button,a).more-row-item:active { background-color:var(--surface-2) }
+.more-menu button:disabled { opacity:.55; cursor:default }
+.more-menu :is(button,a):focus-visible { outline:2px solid var(--brand); outline-offset:-3px }
+.more-icon {
+  display:grid; place-items:center; flex:none; height:30px; width:30px;
+  background:#09855c; color:white; border-radius:9px; text-shadow:none;
+}
+.more-icon .ic { width:18px; height:18px }
+.more-text { display:block; min-width:0; flex:1 }
+.more-text b { font-weight:600 }
+.more-text small, .more-hint { display:block; font-size:13px; font-weight:400; line-height:1.4; color:var(--fg-3) }
+.more-text small { margin-top:3px }
+.more-hint { margin:8px 4px 14px }
+.card > .more-hint { padding:14px; margin:0 }
+.more-value { font-size:14px; font-variant-numeric:tabular-nums; color:var(--fg-2) }
+.more-row-item > .ic { color:var(--fg-3); width:15px; height:15px }
+.more-row-item.danger b { color:var(--late) }
+.more-row-item.danger .more-icon { background:#c9413b }
+.more-remove { color:var(--late); display:grid; place-items:center; flex:none; width:44px; height:44px }
+.more-remove .ic { width:18px; height:18px }
+.more-toggle { display:flex; align-items:center; width:46px; height:28px; padding:3px; border-radius:20px; flex:none; background:var(--surface-3) }
+.more-toggle::after { content:''; width:22px; height:22px; border-radius:50%; background:#fff; box-shadow:0 1px 5px #0003 }
+[aria-checked=true] .more-toggle { background:#09855c; justify-content:flex-end }
+.more-menu .form label, .more-menu .form input { min-width:0; width:100% }
+.more-menu .searchbox .ic { color:var(--fg-3) }
+
+/* Only explicit display preferences override the existing screen sizes. */
+[data-layout=compact] .tile { display:grid; grid-template-columns:28px 1fr; grid-template-rows:auto 1fr auto; align-items:center; gap:5px 8px; padding:10px 12px }
+[data-layout=compact] .tile-ic { width:28px; height:28px; margin:0 }
+[data-layout=compact] .tile-n, [data-layout=compact] .tile small { grid-column:1/-1; margin:0; align-self:start }
+[data-layout=large] .tile { width:196px; padding:16px }
+[data-layout=large] .tile-ic { width:40px; height:40px }
+[data-layout=large] .tile-n, [data-layout=large] .tile small { font-size:15px }
+.device .dep.svc .tm .minutes.absolute { font-size:18px; letter-spacing:-.03em }
+.device .dep.svc .tm .minutes.absolute.framed { padding:5px }
+@media (max-width:360px) {
+  .more-row-item { padding-inline:12px; gap:9px }
+  .more-menu .seg button { font-size:12px }
+  .device .dep.svc .tm .minutes.absolute { font-size:15px }
+}

@@ -1,6 +1,7 @@
 // Small polite client for the public Transitous (MOTIS) API: cache, de-dup, timeout, max 3 parallel calls.
 const BASE = (window.APP_CONFIG?.apiBase || 'https://api.transitous.org').replace(/\/$/, '')
 const cache = new Map(), inflight = new Map(), queue = []
+export const clearApiCache = () => cache.clear()
 let active = 0
 const slot = () => new Promise((res) => { const go = () => (active < 3 ? (active++, res()) : queue.push(go)); go() })
 const release = () => { active--; queue.shift()?.() }

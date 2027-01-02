@@ -23,10 +23,15 @@ export function nice(s = '') {
 }
 
 export const hav = (a, b) => { const r = Math.PI / 180, dx = (b[1] - a[1]) * r * Math.cos(((a[0] + b[0]) / 2) * r), dy = (b[0] - a[0]) * r; return Math.hypot(dx, dy) * 6371000 }
-export const walkMin = (m) => Math.max(1, Math.round(m / 80))
+let metresPerMinute = 80, twelveHour = false
+export function setUnits(walkingSpeed, clock) {
+  metresPerMinute = walkingSpeed || 80
+  twelveHour = clock === '12'
+}
+export const walkMin = (m) => Math.max(1, Math.round(m / metresPerMinute))
 
 const TZ = 'Europe/Rome'
-export const fmtTime = (d) => (d ? new Date(d).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: TZ }) : '--:--')
+export const fmtTime = (d) => (d ? new Date(d).toLocaleTimeString(twelveHour ? 'en-US' : 'it-IT', { hour: twelveHour ? 'numeric' : '2-digit', minute: '2-digit', timeZone: TZ }) : '--:--')
 export const fmtDay = (d) => new Date(d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: TZ })
 export const minutesUntil = (iso) => Math.floor((new Date(iso) - Date.now()) / 60000)
 export const romeHour = () => +new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: TZ }) % 24
