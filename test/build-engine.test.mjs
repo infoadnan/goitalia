@@ -15,6 +15,7 @@ const model = buildModel(shard, 'T0800')
 
 test('builder: index, shards, patterns share one shape, monotonic distances, delta-coded times', () => {
   assert.deepEqual(idx.byShort['163'], ['R163']); assert.equal(idx.counts.routes, 2); assert.equal(idx.counts.trips, 3)
+  assert.equal(idx.routes.R163[4], 'OP1')
   assert.equal(shard.patterns.length, 1); assert.equal(Object.keys(shard.trips).length, 2)      // two trips, one pattern
   const d = shard.patterns[0].dist; for (let i = 1; i < d.length; i++) assert.ok(d[i] > d[i - 1], 'distances increase')
   assert.ok(shard.shapes.SH1.length > 10)

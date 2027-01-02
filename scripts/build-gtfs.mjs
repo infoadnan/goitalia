@@ -93,7 +93,7 @@ async function buildSchedule(zip, src, out, modified) {
     if (r.exception_type === '1') (dates[r.service_id] ||= []).push(r.date)
   }, false)
   const routes = new Map(), stops = new Map(), trips = new Map(), shapes = new Map(), st = new Map()
-  await eachRow(zip, 'routes.txt', (r) => routes.set(r.route_id, { id: r.route_id, short: (r.route_short_name || r.route_long_name || r.route_id).trim(), long: r.route_long_name || '', color: (r.route_color || '').toUpperCase(), type: +r.route_type }))
+  await eachRow(zip, 'routes.txt', (r) => routes.set(r.route_id, { id: r.route_id, short: (r.route_short_name || r.route_long_name || r.route_id).trim(), long: r.route_long_name || '', color: (r.route_color || '').toUpperCase(), type: +r.route_type, agency: r.agency_id || '' }))
   await eachRow(zip, 'stops.txt', (r) => stops.set(r.stop_id, [r.stop_name, +(+r.stop_lat).toFixed(6), +(+r.stop_lon).toFixed(6)]))
   await eachRow(zip, 'trips.txt', (r) => trips.set(r.trip_id, { route: r.route_id, service: r.service_id, dir: r.direction_id === '' || r.direction_id == null ? null : +r.direction_id, head: r.trip_headsign || '', shape: r.shape_id || '' }))
   await eachRow(zip, 'shapes.txt', (r) => { let a = shapes.get(r.shape_id); if (!a) shapes.set(r.shape_id, (a = [])); a.push([+r.shape_pt_sequence, +r.shape_pt_lat, +r.shape_pt_lon]) }, false)
@@ -136,7 +136,7 @@ async function buildSchedule(zip, src, out, modified) {
       return { id: p.idx, dir: p.dir, headsign: p.headsign, shape: shapePts ? p.shape : '', stops: p.stops, seq: p.seq, dist }
     })
     fs.writeFileSync(path.join(out, 'route', encodeURIComponent(rid) + '.json'), JSON.stringify({ route: ro, patterns, stops: usedStops, shapes: usedShapes, trips: R.trips, services: R.services }))
-    index.routes[rid] = [ro.short, ro.long, ro.color, ro.type]
+    index.routes[rid] = [ro.short, ro.long, ro.color, ro.type, ro.agency]
     ;(index.byShort[ro.short.toUpperCase()] ||= []).push(rid)
   }
   fs.writeFileSync(path.join(out, 'index.json'), JSON.stringify(index))

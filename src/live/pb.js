@@ -58,13 +58,66 @@ function vehiclePos(b) {
   return o
 }
 
+function translations(b) {
+  const out = []
+  for (const [f, , item] of fields(b)) {
+    if (f !== 1) continue
+    const entry = {}
+    for (const [key, , v] of fields(item)) {
+      if (key === 1) entry.text = str(v)
+      if (key === 2) entry.language = str(v)
+    }
+    if (entry.text) out.push(entry)
+  }
+  return out
+}
+
+function alertSelector(b) {
+  const selector = {}
+  for (const [f, , v] of fields(b)) {
+    if (f === 1) selector.agencyId = str(v)
+    if (f === 2) selector.routeId = str(v)
+    if (f === 3) selector.routeType = v
+    if (f === 4) selector.trip = tripDesc(v)
+    if (f === 5) selector.stopId = str(v)
+    if (f === 6) selector.directionId = v
+  }
+  return selector
+}
+
+function serviceAlert(b) {
+  const alert = { informedEntity: [] }
+  for (const [f, , v] of fields(b)) {
+    if (f >= 1 && f <= 3) {
+      const key = ['', 'activePeriod', 'communicationPeriod', 'impactPeriod'][f]
+      const range = {}
+      for (const [field, , time] of fields(v)) {
+        if (field === 1) range.start = time
+        if (field === 2) range.end = time
+      }
+      ;(alert[key] ||= []).push(range)
+    } else if (f === 5) alert.informedEntity.push(alertSelector(v))
+    else if (f === 6) alert.cause = v
+    else if (f === 7) alert.effect = v
+    else if (f === 10) alert.headerText = translations(v)
+    else if (f === 11) alert.descriptionText = translations(v)
+  }
+  return alert
+}
+
 export function decodeFeed(buf) {
   const out = { header: {}, entities: [] }
   for (const [f, , v] of fields(buf)) {
     if (f === 1) { for (const [hf, , hv] of fields(v)) { if (hf === 1) out.header.version = str(hv); else if (hf === 2) out.header.incrementality = hv; else if (hf === 3) out.header.timestamp = hv } }
     else if (f === 2) {
       const e = {}
-      for (const [ef, , ev] of fields(v)) { if (ef === 1) e.id = str(ev); else if (ef === 2) e.deleted = !!ev; else if (ef === 3) e.tripUpdate = tripUpdate(ev); else if (ef === 4) e.vehicle = vehiclePos(ev) }
+      for (const [ef, , ev] of fields(v)) {
+        if (ef === 1) e.id = str(ev)
+        else if (ef === 2) e.deleted = !!ev
+        else if (ef === 3) e.tripUpdate = tripUpdate(ev)
+        else if (ef === 4) e.vehicle = vehiclePos(ev)
+        else if (ef === 5) e.alert = serviceAlert(ev)
+      }
       if (!e.deleted) out.entities.push(e)
     }
   }

@@ -7,10 +7,12 @@ import { Choices, MenuRow } from './controls.jsx'
 import { SavedPlaces, SavedRoutes, AddPlace, AddRoute, FavouriteStops } from './Saved.jsx'
 import { ReminderList, FavouriteLines, PickDeparture } from './Reminders.jsx'
 import { TravelPreferences, Display, DataSettings, Timetables, About } from './Settings.jsx'
+import { StrikeAlerts } from './StrikeAlerts.jsx'
 import './more.css'
 
 const panels = {
   reminders: ['Travel alerts', ReminderList],
+  strikes: ['Strike alerts', StrikeAlerts],
   arrival: ['Arrival alert', PickDeparture],
   exit: ['Get off alert', PickDeparture],
   last: ['Last departure', PickDeparture],
@@ -61,6 +63,7 @@ export function More(props) {
     <h2>{t('My travel')}</h2>
     <div className="card">
       {link('reminders', 'bell', '#d85331', prefs.reminders.length)}
+      {link('strikes', 'warn', props.strikes.items.length ? '#c8292d' : '#566476', props.strikes.items.length)}
       {link('routes', 'route', '#1078cd', prefs.routes.length)}
       {link('lines', 'bus', '#7651c4', prefs.lines.length)}
       {link('places', 'loc', '#09855c', Object.values(favs).filter(Boolean).length + prefs.places.length)}

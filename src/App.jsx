@@ -5,6 +5,7 @@ import { More as MoreMenu } from './more/More.jsx'
 import { useTravel, useReminders } from './more/useTravel.js'
 import { STORE, clearTimetables, planParams, point, remember, speed, stopKey, withinPreferences } from './more/travel.js'
 import { t, setLang } from './i18n.js'
+import { useStrikes } from './live/useStrikes.js'
 import { useLiveTrip } from './live/useLiveTrip.js'
 import { pointAt, makeLine, stopDistances } from './live/geo.js'
 import { TH } from './live/engine.js'
@@ -196,7 +197,6 @@ export default function App() {
   const [favs, setFavs] = useState(() => ld('favs', {}))
   const [pref, setPref] = useState(() => ld('pref', 'fast'))
   const [alerts, setAlerts] = useState([])
-  const [strikeOff, setStrikeOff] = useState(false)
   const [plan, setPlan] = useState({ from: null, to: null, mode: 'now', value: '', res: null, loading: false, err: '' })
   const [snap, setSnap] = useState(1)
   const [H, setH] = useState(() => window.innerHeight)
@@ -226,7 +226,7 @@ export default function App() {
   }, [])
 
   const push = (s) => { if (s.t === 'trip' || s.t === 'detail') setSnap(1); setDir('fwd'); setStack((a) => [...a, s]) }
-  const pop = () => { setDir('back'); setStack((a) => a.slice(0, -1)) }
+  const pop = () => { setDir(screen.panel === 'strikes' && screen.category ? 'fade' : 'back'); setStack((a) => a.slice(0, -1)) }
   const goTab = (k) => { setDir('fade'); setStack([]); setTab(k); if (k === 'home' || k === 'nearby') setSnap((s) => Math.max(s, 1)) }
   const saveUser = (u) => { setUserState(u); sv('user', u) }
   const signOut = () => { saveUser(null); say(t('Signed out')) }
@@ -400,7 +400,7 @@ export default function App() {
   useEffect(() => {
     if (onboard) return
     const refresh = () => {
-      if (!document.hidden && !nbRef.current.loading && ['home', 'nearby', 'lines'].includes(scrRef.current)) loadNearby(nbRef.current.center, true)
+      if (!document.hidden && !nbRef.current.loading && ['home', 'nearby', 'lines', 'strikeMenu'].includes(scrRef.current)) loadNearby(nbRef.current.center, true)
     }
     const id = setInterval(refresh, prefs.saver ? 180000 : 90000)
     document.addEventListener('visibilitychange', refresh)
@@ -409,7 +409,12 @@ export default function App() {
   useEffect(() => { if (!nearby.loading) { setSlow(false); return } const id = setTimeout(() => setSlow(true), 7000); return () => clearTimeout(id) }, [nearby.loading])
   useEffect(() => { if (!gpsWait) { setGpsSlow(false); return } const id = setTimeout(() => setGpsSlow(true), 7000); return () => clearTimeout(id) }, [gpsWait])
   const nbRef = useRef(nearby); nbRef.current = nearby
-  const scrRef = useRef(screen.t); scrRef.current = screen.t
+  const strikeMenu = screen.t === 'more' && (!screen.panel || screen.panel === 'strikes')
+  const scrRef = useRef(screen.t); scrRef.current = strikeMenu ? 'strikeMenu' : screen.t
+  useEffect(() => {
+    const current = nbRef.current
+    if (strikeMenu && !onboard && !current.loading && Date.now() - current.updated > 90000) loadNearby(current.center, true)
+  }, [strikeMenu, onboard, loadNearby])
   useEffect(() => {
     if (onboard) return
     let busy = false, disposed = false
@@ -464,8 +469,10 @@ export default function App() {
     appEl.current.classList.remove('dragging'); appEl.current.style.setProperty('--sheet', snaps[best] + 'px'); setSnap(best)
   }
 
-  /* strike / service banner */
-  const strike = alerts.find((a) => a.cause === 'STRIKE' && a.impactPeriod?.[0]?.start && (new Date(a.impactPeriod[0].start) - Date.now()) < 36 * 3600e3 && (new Date(a.impactPeriod[0].end || a.impactPeriod[0].start) > Date.now()))
+  const center = nearby.center
+  const strikes = useStrikes(nearby, lang, !!center && inRome({ lat: center[0], lon: center[1] }),
+    !onboard && (screen.t === 'home' || strikeMenu))
+  const refreshStrikes = () => { loadNearby(center, true); strikes.check(true) }
 
   /* shared actions */
   const openTrip = (x) => push({ t: 'trip', ref: { tripId: x.tripId, name: x.displayName || x.routeShortName || x.tripShortName, color: x.routeColor, mode: x.mode, routeType: x.routeType, routeLongName: x.routeLongName } })
@@ -479,8 +486,6 @@ export default function App() {
   }
 
   const legendCats = screen.t === 'trip' ? [modeCat(screen.ref.mode)] : screen.t === 'nearby' ? CATS.filter((c) => c !== 'all' && nearby.stops.some((x) => (x.times || []).some((y) => modeCat(y.mode) === c))) : []
-  const strikeEl = strike && !strikeOff && (
-    <div className="strike" role="alert"><I.warn /><a href="https://scioperi.mit.gov.it/mit2/public/scioperi" target="_blank" rel="noreferrer"><b>{t('Strike alert')}</b> {strike.headerText}</a><button onClick={() => setStrikeOff(true)} aria-label="Close"><I.close /></button></div>)
   const common = { mapPos, findMe, push, pop, openTrip, map, say, pad, snap, setSnap, wide, flyVis, estPos }
 
   return (
@@ -493,7 +498,6 @@ export default function App() {
           <span className="spacer" />
           {nearby.error && <span className="badge-off">{t('Offline')}</span>}
         </div>
-        {strikeEl}
         {legendCats.length > 0 && (
           <div className="legend">{screen.t === 'trip' && tripLive && <span><i className="d rt" />{t('Live position')}</span>}{legendCats.map((c) => { const Ic = I[c]; return <span key={c}><span className="lg" style={{ background: '#' + CAT_COLOR[c] }}><Ic /></span>{t(c[0].toUpperCase() + c.slice(1))}</span> })}</div>)}
       </div>
@@ -507,16 +511,15 @@ export default function App() {
           {['home', 'nearby', 'lines'].includes(screen.t) && <NetBanner slow={slow} error={nearby.error} cached={nearby.cached} gpsSlow={gpsSlow} onRetry={() => loadNearby()} onLocate={findMe} />}
           <div key={screen.t + (screen.panel || screen.ref?.tripId || screen.s?.stopId || screen.i || '')} className={'screen ' + dir}>
             {full && <div className="pagehead"><div className="logo"><i><I.nav /></i><span className="wm"><b>Go</b>Italia</span></div>{nearby.error && <span className="badge-off">{t('Offline')}</span>}</div>}
-            {full && strikeEl}
             <DepartureDisplay.Provider value={prefs.display}>
-            {screen.t === 'home' && <Home {...common} me={me} nearby={nearby} loadNearby={loadNearby} favs={favs} startPlan={startPlan} goTab={goTab} />}
+            {screen.t === 'home' && <Home {...common} strikes={strikes.items} me={me} nearby={nearby} loadNearby={loadNearby} favs={favs} startPlan={startPlan} goTab={goTab} />}
             {screen.t === 'nearby' && <Nearby {...common} nearby={nearby} loadNearby={loadNearby} filter={filter} setFilter={setFilter} stTab={stTab} setStTab={setStTab} favStops={favStops} />}
             {screen.t === 'stop' && <StopView {...common} s={screen.s} nearby={nearby} fav={isFav(screen.s)} toggleFav={() => toggleFav(screen.s)} me={me} />}
             </DepartureDisplay.Provider>
             {screen.t === 'trip' && <TripView {...common} ref0={screen.ref} setTripLive={setTripLive} />}
             {screen.t === 'lines' && <Lines {...common} nearby={nearby} alerts={alerts} />}
             {screen.t === 'tickets' && <Tickets me={me} nearby={nearby} map={map} />}
-            {screen.t === 'more' && <More screen={screen} pop={pop} prefs={prefs} update={update} nearby={nearby}
+            {screen.t === 'more' && <More strikes={strikes} refreshStrikes={refreshStrikes} screen={screen} pop={pop} prefs={prefs} update={update} nearby={nearby}
               openTrip={openTrip} startRoute={startRoute} plan={plan} push={push} user={user} signOut={signOut} say={say}
               lang={lang} setL={(v) => { setL(v); sv('lang', v) }}
               theme={theme} setTheme={(v) => { setTheme(v); sv('theme', v) }}
@@ -572,7 +575,7 @@ function StopCard({ s, onOpen, openTrip, cat = 'all', max = 4, i = 0 }) {
   )
 }
 
-function Home({ push, openTrip, nearby, loadNearby, startPlan, goTab, favs }) {
+function Home({ push, openTrip, strikes, nearby, loadNearby, startPlan, goTab, favs }) {
   const h = romeHour(), greet = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'
   const ORDER = ['bus', 'metro', 'train', 'tram', 'ferry']
   const byCat = ORDER.map((c) => [c, nearby.stops.find((s) => (s.cats || []).includes(c))]).filter(([, s]) => s)
@@ -588,13 +591,18 @@ function Home({ push, openTrip, nearby, loadNearby, startPlan, goTab, favs }) {
         <h2>{t('Around you')}</h2>
         <div className="tiles">{byCat.map(([c, s], i) => {
           const g = byNext(groupTimes(s.times, c))[0], y = g && nextOf(g), Ic = I[c], d = y && depInfo(y)
-          return (
-            <button key={c} className="tile" style={{ '--c': '#' + CAT_COLOR[c], '--i': i }} onClick={() => push({ t: 'stop', s })}>
+          return <div key={c} className="tile-wrap">
+            <button className="tile" style={{ '--c': '#' + CAT_COLOR[c], '--i': i }} onClick={() => push({ t: 'stop', s })}>
               <span className="tile-ic"><Ic /></span>
               <b>{t(c[0].toUpperCase() + c.slice(1))}</b>
               <span className="tile-n">{nice(s.name)}</span>
               <small>{t('{m} min walk', { m: walkMin(s.distance) })}{d && d.m < 60 && <> · {lineName(y.displayName || y.routeShortName)} <span className={'qnow ' + d.tone}>{d.m <= 0 ? t('now') : d.m + '′'}</span></>}</small>
-            </button>)
+            </button>
+            {strikes.some(a => a.services[c]) && <button className="tile-strike" aria-label={t('Strike alert') + ' · ' + t(c[0].toUpperCase() + c.slice(1))}
+              onClick={() => push({ t: 'more', panel: 'strikes', category: c })}>
+              <span><I.warn />{t('Strike alert')}</span>
+            </button>}
+          </div>
         })}</div>
       </>)}
       <h2>{t('Nearest stops')}</h2>

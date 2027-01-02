@@ -14,7 +14,7 @@ export const STOP_AT = [0.04, 0.2, 0.36, 0.52, 0.66, 0.82].map((f) => pointAt(L,
 export function writeGtfs(dir, { dropStop, t0 = 8 * 3600 } = {}) {
   fs.mkdirSync(dir, { recursive: true })
   const w = (n, rows) => fs.writeFileSync(path.join(dir, n), rows.join('\n') + '\n')
-  w('routes.txt', ['route_id,route_short_name,route_long_name,route_type,route_color', 'R163,163,"Cimitero, del Verano - Rebibbia",3,', 'R309,309,Tiburtina - Colli Aniene,3,1F6FB2'])
+  w('routes.txt', ['route_id,route_short_name,route_long_name,route_type,route_color,agency_id', 'R163,163,"Cimitero, del Verano - Rebibbia",3,,OP1', 'R309,309,Tiburtina - Colli Aniene,3,1F6FB2,OP2'])
   w('stops.txt', ['stop_id,stop_name,stop_lat,stop_lon', ...STOP_AT.filter((_, i) => i !== dropStop).map((p, i) => `S${i},"STOP ${i}",${p.lat.toFixed(6)},${p.lon.toFixed(6)}`)])
   w('shapes.txt', ['shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence', ...SHAPE.map((p, i) => `SH1,${p[0]},${p[1]},${i + 1}`)])
   w('trips.txt', ['route_id,service_id,trip_id,trip_headsign,direction_id,shape_id', 'R163,WD,T0800,REBIBBIA,0,SH1', 'R163,WD,T0830,REBIBBIA,0,SH1', 'R309,WD,X1,COLLI,0,'])

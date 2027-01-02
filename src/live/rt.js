@@ -29,25 +29,30 @@ export function makeRt({ base = (typeof window !== 'undefined' && window.APP_CON
   }
   return {
     configured: true, mode: base ? 'proxy' : 'direct',
-    // kind: 'vehicles' | 'trips'; params: { trip } | { route } | { stop }
-    async get(kind, params) {
+    // Alerts are a separate, unfiltered service bulletin.
+    async get(kind, params = {}) {
       if (!base) return kind === 'vehicles' ? direct(params) : { ok: false, reason: 'no-proxy' }
-      diag.calls++
+      // Keep alert failures and successes separate from GPS/trip health.
+      const track = kind !== 'alerts'
+      if (track) diag.calls++
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null, to = ctl && setTimeout(() => ctl.abort(), timeoutMs)
       try {
-        const res = await fetchImpl(`${base}/rt/${kind}?${new URLSearchParams(params)}`, ctl ? { signal: ctl.signal } : undefined)
+        const query = new URLSearchParams(params).toString()
+        const res = await fetchImpl(`${base}/rt/${kind}${query ? '?' + query : ''}`, ctl ? { signal: ctl.signal } : undefined)
         if (!res.ok) {
           const info = await res.json().catch(() => null)
           throw new Error(info?.detail?.startsWith('upstream') ? info.detail : 'HTTP ' + res.status)
         }
         const feed = decodeFeed(new Uint8Array(await res.arrayBuffer()))
         const stale = +res.headers.get('x-stale') || 0
-        diag.ok++; diag.lastOk = Date.now(); diag.stale = stale; diag.lastError = ''
-        if (feed.header.timestamp) diag[kind === 'vehicles' ? 'vehiclesFeedTs' : 'tripsFeedTs'] = feed.header.timestamp
+        if (track) {
+          diag.ok++; diag.lastOk = Date.now(); diag.stale = stale; diag.lastError = ''
+          if (feed.header.timestamp) diag[kind + 'FeedTs'] = feed.header.timestamp
+        }
         return { ok: true, feed, feedTs: feed.header.timestamp || 0, stale, fetchedAt: +res.headers.get('x-fetched-at') || 0 }
       } catch (e) {
         const reason = e?.name === 'AbortError' ? 'timeout' : e?.message?.startsWith('upstream') ? e.message : 'unreachable'
-        diag.lastError = `${reason}: ${e?.message || e}`
+        if (track) diag.lastError = `${reason}: ${e?.message || e}`
         return { ok: false, reason, error: String(e?.message || e) }
       } finally { if (to) clearTimeout(to) }
     },
