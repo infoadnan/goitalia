@@ -499,3 +499,17 @@ h2 { font-size:13px; font-weight:600; letter-spacing:.02em; text-transform:upper
 .icbtn, .btn, .search, .qk, .dep, .trip, .tile { transition-duration:.22s }
 .icbtn:active, .btn:active, .search:active, .qk:active, .dep:active, .trip:active, .tile:active, .nav button:active i { transition-duration:80ms }
 .fab:active { transition-duration:.45s,80ms }
+
+/* ---- logo to home: zoom through the logo, an iris opens onto the app ---- */
+@property --hole { syntax:'<length>'; inherits:false; initial-value:0px }
+.splash.out { opacity:1; transform:none; filter:none; -webkit-mask-image:radial-gradient(circle at 50% calc(50% - 52px),transparent var(--hole),#000 calc(var(--hole) + 70px)); mask-image:radial-gradient(circle at 50% calc(50% - 52px),transparent var(--hole),#000 calc(var(--hole) + 70px)); animation:iris .64s cubic-bezier(.6,0,.2,1) forwards }
+@keyframes iris { 60% { opacity:1 } to { --hole:150vmax; opacity:0 } }
+.splash.out .sp-card { transform:none }
+.splash.out .sp-mark { animation:markZoom .45s cubic-bezier(.3,0,.8,.15) forwards }
+.splash.out .sp-word, .splash.out .sp-route { animation:spGone .22s ease-in forwards }
+@keyframes markZoom { from { opacity:1; transform:none } to { opacity:0; transform:scale(2.6) } }
+@keyframes spGone { from { opacity:1; transform:none } to { opacity:0; transform:translateY(12px) } }
+@media (prefers-reduced-motion:reduce) {
+  .splash.out { opacity:0; animation:none !important; -webkit-mask-image:none; mask-image:none }
+  .splash.out .sp-mark, .splash.out .sp-word, .splash.out .sp-route { animation:none !important }
+}
