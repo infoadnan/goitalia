@@ -48,17 +48,21 @@ function Delay({ sched, actual, rt, cancelled }) {
 const nextOf = (list) => list.find((y) => !depInfo(y).cancelled)
 const byNext = (groups) => [...groups].sort((a, b) => { const at = (g) => { const y = nextOf(g); return y ? +new Date(depInfo(y).dep) : Infinity }; return at(a) - at(b) })
 function When({ x }) {
-  const { dep, sched, rt, cancelled, m, tone, late } = depInfo(x), far = m >= 60
+  const { dep, sched, rt, gps, cancelled, m, tone, late } = depInfo(x), far = m >= 60
+  const live = !cancelled && (rt || gps)
+  const framed = live || (!cancelled && m > 0 && !far)
+  const colour = tone === 'now' && !live ? '' : tone
   return (
-    <div className="tm">
-      <span className={'minutes ' + tone}>
+    <span className="tm">
+      <span className={'minutes ' + colour + (framed ? ' framed' : '')}>
+        {live && <I.live />}
         {cancelled ? <s>{fmtTime(sched || dep)}</s> : m <= 0 ? <Roll k="n">{t('now')}</Roll> : !far ? <><Roll k={m}>{m}</Roll><small>{t('min')}</small></> : fmtTime(dep)}
       </span>
       {!cancelled && <span className="clock">
         <span>{t(rt ? 'est' : 'sched')}{!far && ' ' + fmtTime(dep)}</span>
         {late !== 0 && <span>{t('sched')} <s>{fmtTime(sched)}</s></span>}
       </span>}
-    </div>
+    </span>
   )
 }
 const STATION_CATS = ['metro', 'train', 'ferry']                    // stations (many platforms) are grouped; bus/tram poles are exact
