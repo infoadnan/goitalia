@@ -167,30 +167,55 @@ function flyFromLogo() {
   const arrow = document.querySelector('.splash .sp-mark .ic')
   const word = document.querySelector('.splash .sp-word')
   const route = document.querySelector('.splash .sp-route')
-  const home = document.querySelector('.nav button[data-k="home"]')
+  // Full-screen mobile tabs show their own header and hide the map's top bar.
+  const wm = document.querySelector('.pagehead .logo .wm') || document.querySelector('.topbar .logo .wm')
   const lines = document.querySelector('.nav button[data-k="lines"]')
-  if (!arrow?.animate || !word || !route || !home || !lines) return
+  const icon = lines?.querySelector('i .ic')
+  if (!arrow?.animate || !word || !route) return
 
-  const fly = (el, frames, opts) => {
+  // An early tap can catch the mobile header partway through its entrance.
+  wm?.closest('.screen')?.getAnimations?.().find(a => a.animationName === 'fi')?.finish()
+
+  // Restore the real header and icon even if an animation is suspended.
+  const play = (target, frames, opts, cleanup) => {
+    let animation, expiry
+    const done = () => { clearTimeout(expiry); cleanup?.() }
+    try {
+      animation = target.animate(frames, opts)
+      animation.finished.then(done, done)
+      expiry = setTimeout(() => {
+        animation.cancel?.()
+        done()
+      }, (opts.delay || 0) + opts.duration + 150)
+      return animation
+    } catch {
+      animation?.cancel?.()
+      done()
+      return false
+    }
+  }
+
+  const fly = (el, frames, opts, header) => {
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) return false
+    const keyframes = frames(r)
     const c = el.cloneNode(true)
     c.classList.add('flyer')
     c.setAttribute('aria-hidden', 'true')
     Object.assign(c.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' })
     document.body.appendChild(c)
-    // A suspended animation may never settle its finished promise.
-    const expiry = setTimeout(() => c.remove(), opts.duration + (opts.delay || 0) + 200)
-    const remove = () => { clearTimeout(expiry); c.remove() }
-    try {
-      const animation = c.animate(frames(r), { fill: 'forwards', ...opts })
-      animation.finished.then(remove, remove)
-      el.style.visibility = 'hidden'
-      return true
-    } catch {
-      remove()
-      return false
+    let observer
+    const flight = play(c, keyframes, { fill: 'forwards', ...opts }, () => {
+      observer?.disconnect()
+      c.remove()
+    })
+    if (!flight) return false
+    el.style.visibility = 'hidden'
+    if (header && flight.effect?.setKeyframes) {
+      observer = new MutationObserver(() => flight.effect.setKeyframes(frames(r)))
+      observer.observe(header, { childList: true })
     }
+    return true
   }
 
   fly(arrow, r => [
@@ -199,28 +224,50 @@ function flyFromLogo() {
     { transform: `translateY(${-r.bottom - 60}px) scale(1.5)`, color: '#16B37E' },
   ], { duration: 780, easing: 'cubic-bezier(.5,0,.6,1)' })
 
-  // Measure each target before the navigation bar starts to move.
-  const into = (el, btn, delay) => {
-    const label = btn.querySelector('span')
-    if (!label?.animate) return
-    const l = label.getBoundingClientRect()
-    if (!l.width || !l.height) return
-    const started = fly(el, r => {
-      const x = l.left + l.width / 2 - (r.left + r.width / 2), y = l.top + l.height / 2 - (r.top + r.height / 2), k = l.width / r.width
-      const sy = el === word ? k : .6
+  const land = (el, target, delay = 0) => {
+    const dest = target?.getBoundingClientRect()
+    if (!dest?.width || !dest.height) return false
+    // On desktop the map warning can appear or clear above the logo mid-flight.
+    // offsetTop tracks that layout change without counting the header's slide.
+    const bar = target.closest('.brandbar')
+    const initialTop = bar?.offsetTop
+    return fly(el, r => {
+      const x = dest.left + dest.width / 2 - (r.left + r.width / 2)
+      const shift = bar ? bar.offsetTop - initialTop : 0
+      const y = dest.top + shift + dest.height / 2 - (r.top + r.height / 2)
+      const k = dest.width / r.width
+      const end = `translate(${x}px,${y}px) scale(${k},${el === word ? k : .7})`
+      if (el === word) return [
+        { transform: 'none', opacity: 1 },
+        { transform: end, opacity: 1, offset: .88 },
+        { transform: end, opacity: 0 },
+      ]
       return [
         { transform: 'none', opacity: 1 },
-        { transform: `translate(${x * .45}px,${y * .5}px) scale(${(1 + k) / 2},${(1 + sy) / 2})`, opacity: 1, offset: .5 },
-        { transform: `translate(${x}px,${y}px) scale(${k},${sy})`, opacity: 1, offset: .82 },
-        { transform: `translate(${x}px,${y}px) scale(0)`, opacity: 0 },
+        { transform: `translate(${x * .45}px,${y * .5}px) scale(${(1 + k) / 2},1.3)`, opacity: 1, offset: .5 },
+        { transform: end, opacity: 1, offset: .85 },
+        { transform: end, opacity: 0 },
       ]
-    }, { duration: 850, delay, easing: 'cubic-bezier(.65,0,.25,1)' })
-    if (!started) return
-    label.animate([{ transform: 'none' }, { transform: 'scale(1.35)', color: '#16B37E', offset: .4 }, { transform: 'none' }], { delay: delay + 650, duration: 460, easing: 'cubic-bezier(.34,1.3,.64,1)' })
-    btn.querySelector('i')?.animate?.([{ transform: 'none' }, { transform: 'scale(1.18)', offset: .4 }, { transform: 'none' }], { delay: delay + 690, duration: 460, easing: 'ease-out' })
+    }, { duration: 850, delay, easing: 'cubic-bezier(.65,0,.25,1)' }, bar?.parentElement)
   }
-  into(word, home, 0)
-  into(route, lines, 90)
+  if (land(word, wm)) {
+    play(wm, [{ opacity: 0 }, { opacity: 0, offset: .8 }, { opacity: 1 }], { duration: 900 })
+    play(wm.closest('.logo'), [{ scale: 1 }, { scale: 1.1, offset: .4 }, { scale: 1 }], { delay: 760, duration: 420, easing: 'ease-out' })
+  }
+  const delay = 90
+  if (land(route, icon, delay)) {
+    play(icon, [
+      { opacity: 0, scale: .4 },
+      { opacity: 0, scale: .4, offset: .68 },
+      { opacity: 1, scale: 1.3, offset: .86 },
+      { opacity: 1, scale: 1 },
+    ], { duration: delay + 1000 })
+    play(lines.querySelector('span'), [
+      { transform: 'none' },
+      { transform: 'scale(1.2)', color: '#16B37E', offset: .4 },
+      { transform: 'none' },
+    ], { delay: delay + 700, duration: 420, easing: 'ease-out' })
+  }
 }
 
 function Splash({ onOut, onDone }) {
