@@ -6,8 +6,8 @@
 import { filterFeed, needle, TAG, headerTimestamp, vehiclePoint } from '../src/live/filter.js'
 
 const DEFAULTS = {
-  VEHICLES_URL: 'https://romamobilita.it/sites/default/files/rome_rtgtfs_vehicle_positions_feed.pb',
-  TRIPS_URL: 'https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb',
+  VEHICLES_URL: 'https://romamobilita.it/wp-content/uploads/shared/rome_rtgtfs_vehicle_positions_feed.pb',
+  TRIPS_URL: 'https://romamobilita.it/wp-content/uploads/shared/rome_rtgtfs_trip_updates_feed.pb',
   CACHE_SECONDS: 8, MAX_STALE_SECONDS: 600,
 }
 const lastGood = {} // per-isolate fallback copy of the last good upstream response

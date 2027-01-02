@@ -3,7 +3,7 @@
 //   node scripts/check-feeds.mjs [samples=6] [intervalSeconds=15]
 // Run with npm run check:feeds. Prints reachability, CORS headers, size, entities, GPS fix age and observed update interval.
 import { decodeFeed } from '../src/live/pb.js'
-const FEEDS = { vehicles: 'https://romamobilita.it/sites/default/files/rome_rtgtfs_vehicle_positions_feed.pb', trips: 'https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb' }
+const FEEDS = { vehicles: 'https://romamobilita.it/wp-content/uploads/shared/rome_rtgtfs_vehicle_positions_feed.pb', trips: 'https://romamobilita.it/wp-content/uploads/shared/rome_rtgtfs_trip_updates_feed.pb' }
 const N = +process.argv[2] || 6, GAP = +process.argv[3] || 15
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000)), med = (a) => (a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : null)
 let failed = false

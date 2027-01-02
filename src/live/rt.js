@@ -1,7 +1,7 @@
 // Client side of the live data: talks to the GoItalia proxy (backend/worker.js), decodes GTFS-RT, keeps diagnostics. Never invents data.
 import { decodeFeed } from './pb.js'
 
-const OFFICIAL_VEHICLES = 'https://romamobilita.it/sites/default/files/rome_rtgtfs_vehicle_positions_feed.pb'
+const OFFICIAL_VEHICLES = 'https://romamobilita.it/wp-content/uploads/shared/rome_rtgtfs_vehicle_positions_feed.pb'
 
 export const diag = { proxy: false, mode: '', blocked: false, calls: 0, ok: 0, lastOk: 0, lastError: '', vehiclesFeedTs: 0, tripsFeedTs: 0, stale: 0, matched: '', staticGenerated: '', trip: '' }
 
